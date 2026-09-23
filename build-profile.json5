@@ -1,0 +1,57 @@
+{
+  "app": {
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "C:\\Users\\EDY\\.ohos\\config\\default_openvpntest_9NVXqU-D84RRaDQZeybfYq_NRi2sXiUbfyRwHbVoWp8=.cer",
+          "keyAlias": "debugKey",
+          "keyPassword": "0000001B970CC9EA8F1F89634584BD536AA9C5FEF13F698293045F7565DDB5AAA5815BD210284CBEA248A0",
+          "profile": "C:\\Users\\EDY\\.ohos\\config\\default_openvpntest_9NVXqU-D84RRaDQZeybfYq_NRi2sXiUbfyRwHbVoWp8=.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "C:\\Users\\EDY\\.ohos\\config\\default_openvpntest_9NVXqU-D84RRaDQZeybfYq_NRi2sXiUbfyRwHbVoWp8=.p12",
+          "storePassword": "0000001B660E4A3C93081E8252D7044E14737657B458FD2291730F5B2FF3C477D4170227DDA304EC3AE730"
+        }
+      }
+    ],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "targetSdkVersion": "6.1.1(24)",
+        "compatibleSdkVersion": "6.1.1(24)",
+        "runtimeOS": "HarmonyOS",
+        "buildOption": {
+          "nativeCompiler": "BiSheng",
+          "strictMode": {
+            "caseSensitiveCheck": true,
+            "useNormalizedOHMUrl": true
+          }
+        }
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug",
+      },
+      {
+        "name": "release"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}

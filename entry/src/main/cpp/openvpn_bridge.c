@@ -1,0 +1,761 @@
+/*
+ * openvpn_bridge.c
+ * OpenVPN core 的 C 桥接层：供 NAPI 外壳 (napi_init.cpp) 调用。
+ *
+ * 设计：OpenVPN 头文件是纯 C，不能在 C++ 中直接 include（protected 等
+ * 关键字冲突）。因此所有与 core 的交互都收敛到这个 C 文件，
+ * napi_init.cpp 只通过 extern "C" 的简单接口调用这里。
+ */
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <signal.h>
+#include <hilog/log.h>
+
+#include "management_client.h"
+
+#undef LOG_DOMAIN
+#undef LOG_TAG
+#define LOG_DOMAIN 0x0001
+#define LOG_TAG "OpenVpnBridge"
+
+/* 信号处理器 */
+static void signal_handler(int sig, siginfo_t *info, void *context)
+{
+    char buf[256];
+    snprintf(buf, sizeof(buf), "SIGNAL CAUGHT: sig=%d, addr=%p", sig, info->si_addr);
+
+    int fd = open("/data/storage/el2/base/cache/openvpn_signal.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0)
+    {
+        write(fd, buf, strlen(buf));
+        write(fd, "\n", 1);
+        close(fd);
+    }
+
+    OH_LOG_ERROR(LOG_APP, "[signal_handler] %{public}s", buf);
+
+    /* 调用原始的 pthread_exit */
+    pthread_exit((void*)-1);
+}
+
+#include "config.h"
+#include "openvpn/openvpn.h"
+#include "openvpn/manage.h"
+#include "openvpn/error.h"
+
+/* 调试日志文件 */
+static void debug_log(const char *msg)
+{
+    /* 同时输出到 hilog 和文件 */
+    OH_LOG_INFO(LOG_APP, "[Bridge] %{public}s", msg);
+
+    /* 使用应用缓存目录，不需要特殊权限 */
+    int fd = open("/data/storage/el2/base/cache/openvpn_debug.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0)
+    {
+        write(fd, msg, strlen(msg));
+        write(fd, "\n", 1);
+        close(fd);
+    }
+}
+
+/* OpenVPN core 的消息出口（error.c 的 x_msg_va 调用）。
+ * 输出到 hilog + 文件（文件便于 hdc 读取定位问题）。 */
+void ovpn_log_msg(unsigned int flags, const char *msg)
+{
+    (void)flags;
+    OH_LOG_INFO(LOG_APP, "[OpenVPN] %{public}s", msg);
+
+    /* 写入独立文件，便于 hdc 读取 OpenVPN 的真实错误信息 */
+    int fd = open("/data/storage/el2/base/cache/openvpn_msg.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0)
+    {
+        write(fd, msg, strlen(msg));
+        write(fd, "\n", 1);
+        close(fd);
+    }
+}
+
+/* management log on all 推送的日志回调（NAPI 层设置） */
+static void (*g_mgmt_log_cb)(const char *formatted) = NULL;
+
+/* 连接日志文件（对齐原版 log_append：追加 / 每次连接覆盖）。
+ * OpenVPN 的 log on all 消息在此落地为 openvpn.log，
+ * append=1 追加（O_APPEND），append=0 时每次连接前清空（O_TRUNC）。 */
+static const char *g_conn_log_path = "/data/storage/el2/base/cache/openvpn.log";
+
+static void on_mgmt_log(const char *formatted)
+{
+    /* 落地连接日志（供 hdc 读取，等同原版 viewlog 的 log 文件） */
+    if (formatted)
+    {
+        int fd = open(g_conn_log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0)
+        {
+            write(fd, formatted, strlen(formatted));
+            write(fd, "\n", 1);
+            close(fd);
+        }
+    }
+
+    if (g_mgmt_log_cb)
+    {
+        g_mgmt_log_cb(formatted);
+    }
+}
+
+void ovpn_set_mgmt_log_callback(void (*log_cb)(const char *formatted))
+{
+    g_mgmt_log_cb = log_cb;
+    mgmt_client_set_log_callback(on_mgmt_log);
+}
+
+/* openvpn_main 是 static 的，对外入口是 main()（非 _WIN32 下定义在 openvpn.c）。
+ * main() 会调用 openvpn_main，返回码即退出状态。 */
+extern int main(int argc, char *argv[]);
+extern void openvpn_exit(int status);
+
+/* ---------------- 状态 ---------------- */
+static pthread_t g_core_thread;
+static volatile int g_running = 0;
+static char g_config_path[512] = {0};  /* 保存配置文件路径 */
+static volatile int g_exit_status = -999;  /* 记录退出状态码 */
+
+/* ---------------- 连接选项（来自 ArkTS 设置页，对齐原版 GUI） ----------------
+ * 原版 GUI 在每次连接时把这些选项拼进 OpenVPN 命令行（openvpn.c:BuildCommandLine）：
+ *   - 代理：proxy_source != config 时加 --management-query-proxy，GUI 应答地址端口；
+ *     鸿蒙简化：手动设置直接注入 --http-proxy/--socks-proxy（OpenVPN 原生参数）。
+ *   - 日志：log_append 控制 openvpn.log 追加/覆盖。
+ *   - 管理端口：mgmt_port_offset + 配置 id（我们 unix socket 用偏移命名区分）。
+ * 这些值在 ovpn_start 创建线程前由 NAPI 层设置，跨连接有效（设置改变下次连接生效）。 */
+static int g_proxy_mode = 0;         /* 0=使用配置文件 1=系统代理 2=手动 */
+static int g_proxy_sub_type = 0;     /* 0=HTTP 1=SOCKS */
+static char g_proxy_server[256] = {0};
+static int g_proxy_port = 0;
+static char g_proxy_username[128] = {0};  /* 代理认证用户名（空=不认证） */
+static char g_proxy_password[128] = {0};  /* 代理认证密码 */
+static int g_append_log = 1;         /* 1=追加 0=覆盖（OpenVPN 连接日志） */
+static int g_mgmt_port_offset = 25340;
+static char g_auth_file[512] = {0}; /* CLI 凭据文件（--auth-user-pass <file>，无头模式） */
+
+/* NAPI 层在调用 ovpn_start() 前设置连接选项 */
+void ovpn_set_start_options(int proxy_mode, int proxy_sub_type,
+                            const char *proxy_server, int proxy_port,
+                            int append_log, int mgmt_offset,
+                            const char *proxy_username, const char *proxy_password)
+{
+    g_proxy_mode = proxy_mode;
+    g_proxy_sub_type = proxy_sub_type;
+    if (proxy_server)
+    {
+        snprintf(g_proxy_server, sizeof(g_proxy_server), "%s", proxy_server);
+    }
+    else
+    {
+        g_proxy_server[0] = '\0';
+    }
+    g_proxy_port = proxy_port;
+    if (proxy_username)
+    {
+        snprintf(g_proxy_username, sizeof(g_proxy_username), "%s", proxy_username);
+    }
+    else
+    {
+        g_proxy_username[0] = '\0';
+    }
+    if (proxy_password)
+    {
+        snprintf(g_proxy_password, sizeof(g_proxy_password), "%s", proxy_password);
+    }
+    else
+    {
+        g_proxy_password[0] = '\0';
+    }
+    g_append_log = append_log;
+    if (mgmt_offset > 0)
+    {
+        g_mgmt_port_offset = mgmt_offset;
+    }
+    char opt_buf[384];
+    snprintf(opt_buf, sizeof(opt_buf),
+             "start options: proxy_mode=%d sub=%d server=%s port=%d append=%d mgmt=%d",
+             g_proxy_mode, g_proxy_sub_type, g_proxy_server, g_proxy_port,
+             g_append_log, g_mgmt_port_offset);
+    debug_log(opt_buf);
+}
+
+/* 设置 CLI 凭据文件（无头模式：--auth-user-pass <file>，文件两行：用户名/密码）。
+ * 对齐原版 openvpn.exe 命令行认证机制。 */
+void ovpn_set_auth_file(const char *path)
+{
+    if (path && path[0] != '\0')
+    {
+        snprintf(g_auth_file, sizeof(g_auth_file), "%s", path);
+    }
+    else
+    {
+        g_auth_file[0] = '\0';
+    }
+    char buf[560];
+    snprintf(buf, sizeof(buf), "auth file set: %s", g_auth_file[0] ? g_auth_file : "(none)");
+    debug_log(buf);
+}
+
+/* ---------------- 简单回调（由 NAPI 层注册） ---------------- */
+static void (*g_status_cb)(const char *msg) = NULL;
+static void (*g_log_cb)(const char *line) = NULL;
+static void (*g_auth_request_cb)(const char *type) = NULL;  /* 认证请求回调 */
+
+static void emit_status(const char *msg);
+
+void ovpn_set_callbacks(void (*status_cb)(const char *), void (*log_cb)(const char *))
+{
+    g_status_cb = status_cb;
+    g_log_cb = log_cb;
+}
+
+void ovpn_set_auth_callback(void (*auth_cb)(const char *type))
+{
+    g_auth_request_cb = auth_cb;
+}
+
+/* Management 客户端认证请求处理 */
+static void on_auth_request(const char *type)
+{
+    debug_log("AUTH_REQUEST received");
+    if (g_auth_request_cb)
+    {
+        g_auth_request_cb(type);
+    }
+    emit_status("AUTH_REQUEST");
+}
+
+/* Management 客户端 tun 设备请求处理 */
+static void (*g_tun_request_cb)(const char *dev) = NULL;  /* tun 请求回调（NAPI 层设置） */
+
+static void on_tun_request(const char *dev)
+{
+    debug_log("TUN_REQUEST received");
+    char buf[128];
+    snprintf(buf, sizeof(buf), "TUN_REQUEST dev=%s", dev);
+    debug_log(buf);
+    if (g_tun_request_cb)
+    {
+        g_tun_request_cb(dev);
+    }
+    emit_status("TUN_REQUEST");
+}
+
+void ovpn_set_tun_callback(void (*tun_cb)(const char *dev))
+{
+    g_tun_request_cb = tun_cb;
+    /* 同时注册到 management 客户端 */
+    mgmt_client_set_tun_callback(on_tun_request);
+}
+
+/* Management 客户端 protect fd 请求处理（PROTECTFD，OpenVPN 附带 SCM_RIGHTS fd）。
+ * 上层须对 fd 调用 VpnConnection.protect()，使该 socket 绕过 VPN 隧道，
+ * 防止默认路由下隧道包自环（对齐 OpenVPN for Android protect 模型）。 */
+static void (*g_protect_fd_cb)(int fd) = NULL;  /* protect fd 回调（NAPI 层设置） */
+
+static void on_protect_fd(int fd)
+{
+    debug_log("PROTECT_FD received");
+    char buf[64];
+    snprintf(buf, sizeof(buf), "PROTECT_FD fd=%d", fd);
+    debug_log(buf);
+    if (g_protect_fd_cb)
+    {
+        g_protect_fd_cb(fd);
+    }
+}
+
+void ovpn_set_protect_fd_callback(void (*fd_cb)(int fd))
+{
+    g_protect_fd_cb = fd_cb;
+    /* 同时注册到 management 客户端 */
+    mgmt_client_set_protect_fd_callback(on_protect_fd);
+}
+
+/* 流量统计回调（NAPI 层设置，由 management 客户端 status 2 轮询触发） */
+static void (*g_bytecount_cb)(long long bytes_in, long long bytes_out) = NULL;
+
+static void on_bytecount(long long bytes_in, long long bytes_out)
+{
+    if (g_bytecount_cb)
+    {
+        g_bytecount_cb(bytes_in, bytes_out);
+    }
+}
+
+void ovpn_set_bytecount_callback(void (*cb)(long long bytes_in, long long bytes_out))
+{
+    g_bytecount_cb = cb;
+    mgmt_client_set_bytecount_callback(on_bytecount);
+}
+
+/* 连接状态回调（NAPI 层设置，由 management state on 推送触发） */
+static void (*g_state_cb)(const char *state, const char *detail) = NULL;
+
+static void on_state(const char *state, const char *detail)
+{
+    if (g_state_cb)
+    {
+        g_state_cb(state, detail);
+    }
+}
+
+void ovpn_set_state_callback(void (*cb)(const char *state, const char *detail))
+{
+    g_state_cb = cb;
+    mgmt_client_set_state_callback(on_state);
+}
+
+/* 从 NAPI 层调用，发送认证信息 */
+int ovpn_send_auth(const char *username, const char *password)
+{
+    debug_log("ovpn_send_auth called");
+    return mgmt_client_send_auth("Auth", username, password);
+}
+
+void ovpn_set_config_path(const char *path)
+{
+    if (path && strlen(path) < sizeof(g_config_path))
+    {
+        strncpy(g_config_path, path, sizeof(g_config_path) - 1);
+        g_config_path[sizeof(g_config_path) - 1] = '\0';
+    }
+}
+
+/* ---------------- 内部帮助函数 ---------------- */
+static void emit_status(const char *msg)
+{
+    debug_log(msg);
+    if (g_status_cb)
+    {
+        g_status_cb(msg);
+    }
+}
+
+/* core（options.c）DNS 推送上报入口：收到服务端推送的 DNS 地址列表，
+ * 以 "DNS:<addr1>,<addr2>" 形式经 status 通道发给 ArkTS（VpnConfig.dnsAddresses）。 */
+void ovpn_emit_dns(const char *addrs)
+{
+    if (!addrs || addrs[0] == '\0')
+    {
+        return;
+    }
+    char buf[320];
+    snprintf(buf, sizeof(buf), "DNS:%s", addrs);
+    emit_status(buf);
+}
+
+/* OpenVPN 退出时调用此函数记录状态 */
+void ovpn_record_exit(int status)
+{
+    g_exit_status = status;
+    char buf[128];
+    snprintf(buf, sizeof(buf), "EXIT_STATUS=%d", status);
+    debug_log(buf);
+    emit_status(buf);
+}
+
+/* 过滤配置文件中的 Windows 专属选项（参考 OpenVPN for Android 客户端预处理逻辑）。
+ * 鸿蒙/Linux 构建不认识的选项会导致 parse_argv 失败退出。 */
+static void filter_config_file(const char *src_path, char *dst_path, size_t dst_size)
+{
+    snprintf(dst_path, dst_size, "%s.filtered", src_path);
+
+    FILE *src = fopen(src_path, "r");
+    if (!src)
+    {
+        /* 原文件打不开，退回用原路径 */
+        snprintf(dst_path, dst_size, "%s", src_path);
+        return;
+    }
+    FILE *dst = fopen(dst_path, "w");
+    if (!dst)
+    {
+        fclose(src);
+        snprintf(dst_path, dst_size, "%s", src_path);
+        return;
+    }
+
+    char line[2048];
+    int removed = 0;
+    while (fgets(line, sizeof(line), src))
+    {
+        char *p = line;
+        while (*p == ' ' || *p == '\t')
+        {
+            p++;
+        }
+
+        /* Windows 专属选项，鸿蒙构建不支持，跳过 */
+        if (strncmp(p, "block-outside-dns", 17) == 0
+            || strncmp(p, "route-method", 12) == 0
+            || strncmp(p, "register-dns", 12) == 0
+            || strncmp(p, "win-sys", 7) == 0
+            || strncmp(p, "dhcp-option DOMAIN", 18) == 0
+            || strncmp(p, "cryptoapicert", 13) == 0
+            || strncmp(p, "tls-crypto-v2", 13) == 0)
+        {
+            char logbuf[300];
+            snprintf(logbuf, sizeof(logbuf), "Filtered Windows-only option: %s", p);
+            logbuf[strcspn(logbuf, "\r\n")] = '\0';
+            debug_log(logbuf);
+            removed++;
+            continue;
+        }
+
+        fputs(line, dst);
+    }
+    fclose(src);
+    fclose(dst);
+
+    char logbuf[128];
+    snprintf(logbuf, sizeof(logbuf), "Config filtered: %d Windows-only lines removed", removed);
+    debug_log(logbuf);
+}
+
+/* ---------------- core 线程 ---------------- */
+
+/* 线程清理函数：当 core 线程通过 pthread_exit（openvpn_exit 在 __OHOS__ 下
+ * 改用 pthread_exit 退出）或正常返回时，pthread 都会调用它。
+ *
+ * 这是卡死问题的核心修复：之前 pthread_exit 让 main() 不返回，
+ * core_thread_main 里 main() 之后的 g_running=0 永远执行不到，
+ * 导致下次 ovpn_start() 误判旧实例仍在运行、等待 5 秒后返回 -1。 */
+static void core_thread_cleanup(void *arg)
+{
+    (void)arg;
+    if (g_running)
+    {
+        g_running = 0;
+        debug_log("THREAD_CLEANUP: g_running=0");
+        emit_status("THREAD_EXITED");
+    }
+}
+
+/* 实际执行 OpenVPN 的线程体（从 core_thread_main 拆出，便于 cleanup 包裹） */
+static void core_thread_run(void)
+{
+    debug_log("=== THREAD_STARTED ===");
+    emit_status("THREAD_STARTED");
+
+    /* 追加日志文件 = 关闭时：每次连接覆盖连接日志（对齐原版 log_append=0） */
+    if (g_append_log == 0)
+    {
+        int fd = open(g_conn_log_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0)
+        {
+            close(fd);
+        }
+        debug_log("log append disabled: openvpn.log truncated for this connection");
+    }
+
+    /* 安装信号处理器 */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = signal_handler;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL);
+    debug_log("Signal handlers installed");
+
+    /* management socket 放在应用私有目录（config 目录的上级，即 files 目录）
+     * g_config_path 形如: .../files/config/xxx.ovpn
+     * 文件名带管理端口偏移（对齐原版 mgmt_port_offset：端口 = 偏移 + 配置索引，
+     * 鸿蒙 unix socket 用文件名区分，避免多配置共用同一 socket 状态）。 */
+    char mgmt_path[512];
+    mgmt_path[0] = '\0';
+    {
+        char *last_slash = strrchr(g_config_path, '/');
+        if (last_slash)
+        {
+            *last_slash = '\0';                       /* → .../files/config */
+            char *config_dir_end = strrchr(g_config_path, '/');
+            if (config_dir_end)
+            {
+                *config_dir_end = '\0';               /* → .../files */
+                snprintf(mgmt_path, sizeof(mgmt_path), "%s/ovpn_mgmt_%d.sock",
+                         g_config_path, g_mgmt_port_offset);
+                *config_dir_end = '/';                /* 还原 */
+            }
+            *last_slash = '/';                        /* 还原 */
+        }
+    }
+    if (mgmt_path[0] == '\0')
+    {
+        snprintf(mgmt_path, sizeof(mgmt_path), "/data/storage/el2/base/haps/entry/files/ovpn_mgmt_%d.sock",
+                 g_mgmt_port_offset);
+    }
+    debug_log("Mgmt socket path:");
+    debug_log(mgmt_path);
+
+    /* 如果设置了配置文件路径，使用 --config 参数 */
+    if (g_config_path[0] != '\0')
+    {
+        char status_buf[256];
+        snprintf(status_buf, sizeof(status_buf), "CONFIG:%s", g_config_path);
+        debug_log(status_buf);
+        emit_status(status_buf);
+
+        /* 过滤 Windows 专属选项，生成 .filtered 配置文件 */
+        char filtered_config[560];
+        filter_config_file(g_config_path, filtered_config, sizeof(filtered_config));
+        debug_log("Using filtered config:");
+        debug_log(filtered_config);
+
+        /* 先启动 management server（上层监听，OpenVPN 作为 client 连入）
+         * 与 Windows OpenVPN GUI 相同的机制 */
+        debug_log("Starting management server...");
+        if (mgmt_client_start(mgmt_path, on_auth_request) == 0)
+        {
+            debug_log("Management server started");
+        }
+        else
+        {
+            debug_log("Failed to start management server");
+        }
+
+        /* 构建 OpenVPN argv（对齐原版 GUI BuildCommandLine）：
+         * 代理：手动设置时注入 --http-proxy/--socks-proxy（OpenVPN 原生参数）；
+         * 使用配置文件设置 / 系统代理：不注入（系统代理鸿蒙无法读取，等同配置文件）。 */
+        char *argv[32];
+        int ac = 0;
+        argv[ac++] = (char *)"openvpn";
+        argv[ac++] = (char *)"--config";
+        argv[ac++] = filtered_config;
+        argv[ac++] = (char *)"--management";
+        argv[ac++] = mgmt_path;
+        argv[ac++] = (char *)"unix";                           /* Unix socket 模式 */
+        argv[ac++] = (char *)"--management-client";
+        argv[ac++] = (char *)"--management-query-passwords";  /* 允许通过 management 接口查询密码 */
+        argv[ac++] = (char *)"--auth-nocache";                /* 认证后立即清空凭据缓存：防止 auth_user_pass.defined
+                                                                 跨连接残留，导致下次连接跳过密码请求直接用旧凭据
+                                                                 （服务端不回 PUSH_REPLY → PUSH_REQUEST 循环超时） */
+
+        /* CLI 无头模式凭据文件：--auth-user-pass <file>（两行：用户名/密码）。
+         * OpenVPN 初始化时直接读文件 → auth_user_pass.defined=true → 不弹密码请求，
+         * 实现"命令行直接连接"（对齐原版 openvpn.exe --auth-user-pass creds.txt） */
+        if (g_auth_file[0] != '\0')
+        {
+            argv[ac++] = (char *)"--auth-user-pass";
+            argv[ac++] = g_auth_file;
+            debug_log("auth-user-pass file injected");
+        }
+
+        argv[ac++] = (char *)"--connect-timeout";
+        argv[ac++] = (char *)"10";                             /* TCP connect 10 秒超时（默认 120s 太久，
+                                                                  服务器不可达时会长时间无反馈） */
+        argv[ac++] = (char *)"--verb";
+        argv[ac++] = (char *)"4";                              /* 日志级别（Windows 同款可见性） */
+
+        /* 手动代理（proxy_mode=2）：注入 --http-proxy host port [user pass] / --socks-proxy host port */
+        if (g_proxy_mode == 2 && g_proxy_server[0] != '\0' && g_proxy_port > 0)
+        {
+            char port_buf[16];
+            snprintf(port_buf, sizeof(port_buf), "%d", g_proxy_port);
+            if (g_proxy_sub_type == 1)
+            {
+                argv[ac++] = (char *)"--socks-proxy";
+            }
+            else
+            {
+                argv[ac++] = (char *)"--http-proxy";
+            }
+            argv[ac++] = g_proxy_server;
+            argv[ac++] = port_buf;
+            /* 代理认证（用户名非空时追加 user pass，对齐原版代理认证弹窗） */
+            if (g_proxy_username[0] != '\0')
+            {
+                argv[ac++] = g_proxy_username;
+                argv[ac++] = g_proxy_password;
+                char proxy_auth_buf[320];
+                snprintf(proxy_auth_buf, sizeof(proxy_auth_buf),
+                         "proxy auth injected: user=%s", g_proxy_username);
+                debug_log(proxy_auth_buf);
+            }
+            char proxy_buf[320];
+            snprintf(proxy_buf, sizeof(proxy_buf), "proxy injected: type=%d server=%s port=%d",
+                     g_proxy_sub_type, g_proxy_server, g_proxy_port);
+            debug_log(proxy_buf);
+        }
+        argv[ac] = NULL;
+        int argc = ac;
+
+        debug_log("CALLING_MAIN_WITH_CONFIG");
+        emit_status("CALLING_MAIN");
+
+        int ret = main(argc, argv);
+
+        debug_log("MAIN_RETURNED");
+
+        /* management server 保持常驻（应用生命周期内只创建一次），
+         * OpenVPN 下次连接（重连/切换配置）会重新连入同一个 server。
+         * 不停 server，避免与下一次 ovpn_start 产生竞态。 */
+
+        g_running = 0;
+        char buf[128];
+        snprintf(buf, sizeof(buf), "EXITED:%d", ret);
+        debug_log(buf);
+        emit_status(buf);
+        return;
+    }
+    else
+    {
+        /* 没有配置文件，返回错误 */
+        debug_log("ERROR:No config file");
+        g_running = 0;
+        emit_status("ERROR:No config file");
+        return;
+    }
+}
+
+/* core_thread_main：用 pthread_cleanup_push 包裹 core_thread_run。
+ * openvpn_exit 在 __OHOS__ 下用 pthread_exit 退出线程，不会返回 main()，
+ * 因此 main() 之后的清理代码（g_running=0）走不到；pthread_cleanup_push
+ * 保证线程以任何方式结束时（pthread_exit / 正常返回）都会调用
+ * core_thread_cleanup 把 g_running 归零。 */
+static void *core_thread_main(void *arg)
+{
+    (void)arg;
+    pthread_cleanup_push(core_thread_cleanup, NULL);
+    core_thread_run();
+    pthread_cleanup_pop(1);
+    return NULL;
+}
+
+/* ---------------- 导出接口（extern C 供 napi 调用） ---------------- */
+
+/* 停止 OpenVPN：双通道发信号（原版 Windows GUI 只用 socket，我们加强版）
+ * 1. 进程内直发（register_signal 设置 OpenVPN 全局信号标志，event loop 检测后退出）
+ *    —— 不依赖 management socket，即使 socket 已断（认证等待中）也能停止 OpenVPN
+ * 2. management 命令（Windows GUI 同款机制，socket 连接正常时使用） */
+static void ovpn_signal_stop(void)
+{
+    debug_log("ovpn_signal_stop: sending SIGTERM via register_signal + mgmt socket");
+    register_signal(&siginfo_static, SIGTERM, "stop_from_bridge");
+    mgmt_client_send_cmd("signal SIGTERM\n");
+}
+
+int ovpn_start(void)
+{
+    debug_log("ovpn_start() called");
+
+    /* 如果上一个 OpenVPN 线程还在运行（例如连接失败后仍处于重试循环），
+     * 先发 SIGTERM 停掉旧实例（进程内信号 + socket 双保险，不依赖 socket 连接状态），
+     * 等待退出后再启动新实例。与 Windows GUI 的"先 stop 再 start"一致。
+     * 注意：不停 management server（常驻，等待 OpenVPN 重连）。 */
+    if (g_running)
+    {
+        debug_log("ovpn_start: previous instance still running, stopping it...");
+        ovpn_signal_stop();  /* 双通道发 SIGTERM */
+
+        for (int i = 0; i < 50 && g_running; i++)
+        {
+            usleep(100000);  /* 等待 5 秒 */
+        }
+
+        if (g_running)
+        {
+            debug_log("ovpn_start: previous instance did not exit in 5s");
+            return -1;
+        }
+    }
+
+    /* 关键修复：清除上次停止时残留的全局信号标志。
+     *
+     * ovpn_signal_stop() 通过 register_signal(&siginfo_static, SIGTERM, ...)
+     * 设置 siginfo_static.signal_received = SIGTERM。OpenVPN 的 init_signal()
+     * 只 reset SIGUSR1/SIGUSR2/SIGHUP，不 reset SIGTERM，导致该标志跨
+     * main() 调用残留——下一次启动时 OpenVPN 一进主循环就检测到残留的
+     * SIGTERM，立即退出（status=0，日志表现为 CALLING_MAIN 后直接 EXITED），
+     * 表现为"取消认证后换配置再连接没反应"。
+     *
+     * signal_reset(&siginfo_static, 0) 无条件清零（signum=0 时不比较当前值）。 */
+    signal_reset(&siginfo_static, 0);
+    debug_log("ovpn_start: signal flag cleared");
+
+    /* 清除 OpenVPN 全局凭据缓存（auth_user_pass / auth_token 是 static 全局变量，
+     * 同一进程内跨 main() 调用残留——上次连接输入的密码和服务器下发的 auth-token
+     * 会让下一次连接跳过 PASSWORD 请求直接认证，导致"切换配置后不弹认证窗"。
+     * 与 Windows GUI 每次连接前干净状态一致：每次连接都重新要密码。 */
+    ssl_purge_auth(false);
+    (void)ssl_clean_auth_token();
+    debug_log("ovpn_start: auth credentials purged");
+
+    debug_log("Creating thread...");
+    g_running = 1;
+
+    if (pthread_create(&g_core_thread, NULL, core_thread_main, NULL) != 0)
+    {
+        debug_log("pthread_create() FAILED");
+        g_running = 0;
+        return -1;
+    }
+
+    debug_log("Thread created successfully");
+    return 0;
+}
+
+int ovpn_reconnect(void)
+{
+    if (!g_running)
+    {
+        debug_log("ovpn_reconnect: not running, caller should start instead");
+        return -1;
+    }
+
+    /* 原版 Windows GUI 逻辑（tray.c:OnNotifyTray IDM_RECONNECTMENU）：
+     * 连接中/已连接时发 SIGHUP，OpenVPN 内部重启连接循环（不退出进程） */
+    debug_log("ovpn_reconnect: sending SIGHUP");
+    register_signal(&siginfo_static, SIGHUP, "reconnect_from_bridge");
+    mgmt_client_send_cmd("signal SIGHUP\n");
+    return 0;
+}
+
+int ovpn_stop(void)
+{
+    if (!g_running)
+    {
+        return 0;
+    }
+
+    /* 通过双通道发送 SIGTERM（进程内信号 + management socket），
+     * 立即返回——OpenVPN 线程自行清理退出后，
+     * core_thread_main 会置 g_running=0 并推送 EXITED 状态。
+     * 不能同步等待（OpenVPN 清理耗时导致 UI 卡顿），
+     * 也不能直接调用 openvpn_exit()（pthread_exit 会杀掉调用线程）。 */
+    ovpn_signal_stop();
+    return 0;
+}
+
+int ovpn_is_running(void)
+{
+    return g_running;
+}
+
+int ovpn_set_tun_fd(int fd)
+{
+    /* 把 tun fd 通过 SCM_RIGHTS 传给 OpenVPN（OPENTUN 协议） */
+    debug_log("ovpn_set_tun_fd called");
+    char buf[64];
+    snprintf(buf, sizeof(buf), "set_tun_fd=%d", fd);
+    debug_log(buf);
+    return mgmt_client_send_tun_fd(fd);
+}
+
+const char *ovpn_version(void)
+{
+    /* title_string 是编译期字符串字面量数组，恒非空 */
+    return title_string;
+}
