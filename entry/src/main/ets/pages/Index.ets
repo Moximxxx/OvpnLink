@@ -7,7 +7,7 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { vpnExtension } from '@kit.NetworkKit';
 import { common, Want } from '@kit.AbilityKit';
-import { window, router } from '@kit.ArkUI';
+import { window, router, promptAction } from '@kit.ArkUI';
 import { emitter, commonEventManager } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
 import fs from '@ohos.file.fs';
@@ -16,6 +16,7 @@ import { picker } from '@kit.CoreFileKit';
 import { VpnServiceManager } from '../common/VpnServiceManager';
 import { VpnIpc, VpnUiMessage } from '../common/VpnIpc';
 import { VpnNotification, NotifyState } from '../notification/VpnNotification';
+import { VpnTray, TrayCommand } from '../tray/VpnTray';
 import {
   SettingsStore,
   VpnSettings,
@@ -113,6 +114,9 @@ struct Index {
       this.configDir = `${context.filesDir}/config`;
 
       hilog.info(DOMAIN, TAG, `Config directory: ${this.configDir}`);
+      VpnTray.setHandler((cmd: TrayCommand) => {
+        this.onTrayCommand(cmd);
+      });
 
       // 读取调试日志（如果存在）
       this.readDebugLog();
@@ -376,7 +380,9 @@ struct Index {
       const stat = fs.statSync(this.configDir);
       if (!stat.isDirectory()) {
         hilog.warn(DOMAIN, TAG, 'Config path is not a directory');
+        this.allConfigs = [];
         this.showNoConfigDialog = true;
+        this.refreshTray();
         return;
       }
 
@@ -398,8 +404,10 @@ struct Index {
 
       if (ovpnFiles.length === 0) {
         hilog.info(DOMAIN, TAG, 'No .ovpn files found');
+        this.allConfigs = [];
         this.hasConfig = false;
         this.showNoConfigDialog = true;
+        this.refreshTray();
         return;
       }
 
@@ -423,11 +431,13 @@ struct Index {
       if (ovpnFiles.length === 1) {
         this.startConnection();
       }
+      this.refreshTray();
     } catch (err) {
       const error = err as Error;
       hilog.error(DOMAIN, TAG, `scanConfigDirectory error: ${error.message}`);
       this.hasConfig = false;
       this.showNoConfigDialog = true;
+      this.refreshTray();
     }
   }
 
@@ -824,13 +834,20 @@ struct Index {
     if (shouldNotify) {
       try {
         const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-        VpnNotification.getInstance().publish(ctx, notifyState, this.configName);
+        let detail: string = '';
+        if (state === 'CONNECTED' && this.assignedIp.length > 0) {
+          detail = `IP ${this.assignedIp}`;
+        }
+        VpnNotification.getInstance().publish(ctx, notifyState, this.configName, detail);
         this.lastNotifyState = notifyState;
         this.lastNotifyTime = nowMs;
+        appFileLog(`notify publish state=${state} config=${this.configName} detail=${detail}`);
       } catch (e) {
         hilog.warn(DOMAIN, TAG, 'notify update skipped: %{public}s', JSON.stringify(e));
+        appFileLog(`notify publish skipped: ${JSON.stringify(e)}`);
       }
     }
+    this.refreshTray();
   }
 
   private appendLog(line: string): void {
@@ -859,6 +876,119 @@ struct Index {
       return '#c67b00';  // 警告：橙色
     }
     return '#000000';    // 普通：黑色
+  }
+
+  /** 托盘图标：未连接 / 连接中 / 已连接。 */
+  private trayIconName(): string {
+    if (this.isConnected) {
+      return 'connected';
+    }
+    if (this.isConnecting) {
+      return 'connecting';
+    }
+    return 'disconnected';
+  }
+
+  private refreshTray(): void {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const tip: string = this.configName.length > 0 ? `${this.statusText} ${this.configName}` : this.statusText;
+      VpnTray.sync(context, this.allConfigs, tip, this.trayIconName());
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'refreshTray skipped: %{public}s', JSON.stringify(e));
+    }
+  }
+
+  private pathOf(name: string): string {
+    const ext: string = (this.appSettings.configExt && this.appSettings.configExt.length > 0)
+      ? this.appSettings.configExt.toLowerCase() : 'ovpn';
+    const suffix: string = ext.startsWith('.') ? ext : `.${ext}`;
+    return `${this.configDir}/${name}${suffix}`;
+  }
+
+  /** 从最小化恢复主窗口。托盘左键、显示状态、显示日志都走这里。 */
+  private async showMainWindow(): Promise<void> {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const win: window.Window = await window.getLastWindow(context);
+      await win.showWindow();
+      await win.recover();
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'showMainWindow: %{public}s', JSON.stringify(e));
+    }
+  }
+
+  private onTrayCommand(cmd: TrayCommand): void {
+    hilog.info(DOMAIN, TAG, 'tray command: %{public}s %{public}s', cmd.action, cmd.configName);
+    if (cmd.action === 'show' || cmd.action === 'status' || cmd.action === 'log') {
+      this.showMainWindow();
+      return;
+    }
+    if (cmd.action === 'import') {
+      this.showMainWindow().then(() => {
+        this.importConfig();
+      });
+      return;
+    }
+    if (cmd.action === 'settings') {
+      this.showMainWindow().then(() => {
+        this.getUIContext().getRouter().pushUrl({ url: 'pages/Settings' });
+      });
+      return;
+    }
+    if (cmd.action === 'exit') {
+      this.stopVpnSession().then(() => {
+        const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+        context.terminateSelf();
+      });
+      return;
+    }
+    if (cmd.action === 'edit') {
+      this.showMainWindow().then(() => {
+        router.pushUrl({
+          url: 'pages/Editor',
+          params: { path: this.pathOf(cmd.configName), name: cmd.configName }
+        });
+      });
+      return;
+    }
+    if (cmd.action === 'clearpass') {
+      SettingsStore.getInstance().clearCredentials(cmd.configName).then(() => {
+        if (this.configName === cmd.configName) {
+          this.cachedUsername = '';
+          this.cachedPassword = '';
+        }
+        promptAction.showToast({ message: `已清除 ${cmd.configName} 的已保存密码`, duration: 2000 });
+      });
+      return;
+    }
+    const idx: number = this.allConfigs.indexOf(cmd.configName);
+    if (idx < 0) {
+      return;
+    }
+    if (cmd.action === 'disconnect') {
+      if (this.configName === cmd.configName && (this.isConnected || this.isConnecting || this.coreRunning)) {
+        this.onDisconnect();
+      }
+      return;
+    }
+    if (cmd.action === 'connect') {
+      this.showMainWindow();
+      if (this.selectedConfigIndex !== idx) {
+        this.selectConfig(idx);
+      }
+      if (!this.isConnected && !this.isConnecting) {
+        this.startConnection();
+      }
+      return;
+    }
+    if (cmd.action === 'reconnect') {
+      this.showMainWindow();
+      if (this.selectedConfigIndex !== idx) {
+        this.selectConfig(idx);
+      }
+      this.onReconnect();
+    }
   }
 
   /* 隐藏窗口到后台（等效原版 OpenVPN GUI 的 Hide：最小化窗口，进程常驻，

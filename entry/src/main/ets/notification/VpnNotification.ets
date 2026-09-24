@@ -3,7 +3,7 @@
  * 通知栏常驻通知 - 替代原版 OpenVPN GUI 的系统托盘图标
  *
  * 原版托盘图标（main.c TrayIcon）：右键菜单显示状态 + 点击切换连接状态。
- * 鸿蒙实现：常驻通知显示连接状态 + 操作按钮（断开/重新连接/打开）。
+ * 鸿蒙实现：PC/2in1 右下角横幅显示连接状态，停留数秒后自动消失，并带操作按钮。
  *
  * 说明：普通应用发通知无需声明特殊权限（方案中的 NOTIFICATION_CONTROLLER
  * 是系统权限，不可申请），发布通知是应用默认能力。
@@ -15,6 +15,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const DOMAIN = 0x0001;
 const TAG = 'OpenVpnNotify';
+/** 横幅停留时间。autoDeletedTime 为绝对时间戳，到期后通知从右下角和通知中心清除。 */
+const BANNER_HOLD_MS: number = 5000;
 
 /** 连接状态（用于通知内容映射，对齐原版托盘图标颜色） */
 export enum NotifyState {
@@ -46,13 +48,50 @@ export class VpnNotification {
   private titleFor(state: NotifyState, configName: string): string {
     switch (state) {
       case NotifyState.CONNECTED:
-        return `已连接 ${configName}`;
+        return '连接成功';
       case NotifyState.CONNECTING:
         return `正在连接 ${configName}...`;
       case NotifyState.DISCONNECTING:
         return '正在断开...';
       default:
         return 'OvpnLink 未连接';
+    }
+  }
+
+  /** 状态 → 通知正文。连接成功时带上配置名和隧道地址。 */
+  private bodyFor(state: NotifyState, configName: string, detail: string): string {
+    if (state === NotifyState.CONNECTED) {
+      const name: string = configName.length > 0 ? configName : 'VPN';
+      if (detail.length > 0) {
+        return `${name} 已连接，${detail}`;
+      }
+      return `${name} 已连接`;
+    }
+    return '点击打开 OpenVPN 管理界面';
+  }
+
+  /**
+   * 发布前授权：isNotificationEnabled → 未授权则 requestEnableNotification。
+   * 鸿蒙 PC 默认关闭应用通知，未授权时 publish 返回 1600004。
+   */
+  private async ensureEnabled(context: common.UIAbilityContext): Promise<void> {
+    const enabled: boolean = await notificationManager.isNotificationEnabled();
+    if (!enabled) {
+      hilog.info(DOMAIN, TAG, 'notification disabled, requesting enable');
+      await notificationManager.requestEnableNotification(context);
+    }
+  }
+
+  /**
+   * 服务提醒渠道对应 SlotLevel.LEVEL_HIGH，系统才会以横幅提醒。
+   * 2in1 上横幅由系统画在屏幕右下角，应用不能指定坐标。
+   * 同类型渠道只能创建一个，重复创建时忽略错误继续发布。
+   */
+  private async ensureSlot(): Promise<void> {
+    try {
+      await notificationManager.addSlot(notificationManager.SlotType.SERVICE_INFORMATION);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'addSlot skipped: %{public}s', JSON.stringify(e));
     }
   }
 
@@ -105,43 +144,81 @@ export class VpnNotification {
     }
   }
 
-  /** 发布/更新常驻通知 */
-  public async publish(context: common.UIAbilityContext, state: NotifyState, configName: string): Promise<void> {
+  /** 打开 / 断开 / 连接按钮。单个 WantAgent 失败不影响其余按钮。 */
+  private async collectButtons(state: NotifyState, openAgent: WantAgent | null): Promise<notificationManager.NotificationActionButton[]> {
+    const buttons: notificationManager.NotificationActionButton[] = [];
+    if (openAgent) {
+      buttons.push({ title: '打开', wantAgent: openAgent });
+    }
+    if (state === NotifyState.CONNECTED || state === NotifyState.DISCONNECTING) {
+      const agent: WantAgent | null = await this.makeActionAgent('disconnect');
+      if (agent) {
+        buttons.push({ title: '断开', wantAgent: agent });
+      }
+    } else {
+      const agent: WantAgent | null = await this.makeActionAgent('connect');
+      if (agent) {
+        buttons.push({ title: '连接', wantAgent: agent });
+      }
+    }
+    return buttons;
+  }
+
+  /** 组装通知。buttons 为空时只发标题正文，避免 PC 上按钮参数导致整条发布失败。 */
+  private buildRequest(state: NotifyState, configName: string, detail: string,
+    openAgent: WantAgent | null, buttons: notificationManager.NotificationActionButton[]): notificationManager.NotificationRequest {
+    const request: notificationManager.NotificationRequest = {
+      id: this.notificationId,
+      notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
+      content: {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: {
+          title: this.titleFor(state, configName),
+          text: this.bodyFor(state, configName, detail)
+        }
+      },
+      tapDismissed: true,
+      isAlertOnce: false,
+      autoDeletedTime: new Date().getTime() + BANNER_HOLD_MS
+    };
+    if (openAgent) {
+      request.wantAgent = openAgent;
+    }
+    if (buttons.length > 0) {
+      request.actionButtons = buttons;
+    }
+    return request;
+  }
+
+  /**
+   * 发布横幅通知。
+   * 连接成功时先取消同 ID 旧通知，避免更新已有通知而不再弹出横幅。
+   * autoDeletedTime 到期后通知自行消失。
+   */
+  public async publish(context: common.UIAbilityContext, state: NotifyState, configName: string,
+    detail: string = ''): Promise<void> {
     this.context = context;
     try {
+      await this.ensureEnabled(context);
+      await this.ensureSlot();
+      if (state === NotifyState.CONNECTED) {
+        try {
+          await notificationManager.cancel(this.notificationId);
+        } catch (cancelErr) {
+          hilog.info(DOMAIN, TAG, 'cancel before connected push: %{public}s', JSON.stringify(cancelErr));
+        }
+      }
       const openAgent: WantAgent | null = await this.makeOpenAgent();
-      const buttons: notificationManager.NotificationActionButton[] = [];
-      if (openAgent) {
-        buttons.push({ title: '打开', wantAgent: openAgent });
+      const buttons: notificationManager.NotificationActionButton[] = await this.collectButtons(state, openAgent);
+      try {
+        await notificationManager.publish(this.buildRequest(state, configName, detail, openAgent, buttons));
+        hilog.info(DOMAIN, TAG, 'notification published: state=%{public}d buttons=%{public}d', state, buttons.length);
+      } catch (publishErr) {
+        hilog.warn(DOMAIN, TAG, 'publish with actions failed, retry basic: %{public}s', JSON.stringify(publishErr));
+        const emptyButtons: notificationManager.NotificationActionButton[] = [];
+        await notificationManager.publish(this.buildRequest(state, configName, detail, null, emptyButtons));
+        hilog.info(DOMAIN, TAG, 'basic notification published: state=%{public}d', state);
       }
-      /* 状态操作按钮（对齐原版托盘 Connect/Disconnect）：
-       * 连接中/已连接 → "断开"；断开/连接中 → "连接"（单按钮切换） */
-      if (state === NotifyState.CONNECTED || state === NotifyState.DISCONNECTING) {
-        const agent: WantAgent | null = await this.makeActionAgent('disconnect');
-        if (agent) {
-          buttons.push({ title: '断开', wantAgent: agent });
-        }
-      } else {
-        const agent: WantAgent | null = await this.makeActionAgent('connect');
-        if (agent) {
-          buttons.push({ title: '连接', wantAgent: agent });
-        }
-      }
-      const request: notificationManager.NotificationRequest = {
-        id: this.notificationId,
-        content: {
-          notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
-          normal: {
-            title: this.titleFor(state, configName),
-            text: '点击打开 OpenVPN 管理界面'
-          }
-        },
-        tapDismissed: false,          // 常驻通知（对齐托盘常驻，点击后不自动清除）
-        deliveryTime: new Date().getTime(),
-        actionButtons: buttons
-      };
-      await notificationManager.publish(request);
-      hilog.info(DOMAIN, TAG, 'notification published: state=%{public}d buttons=%{public}d', state, buttons.length);
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'publish failed: %{public}s', JSON.stringify(e));
     }
