@@ -103,9 +103,13 @@ export interface VpnSettings {
   // ===== 代理（Proxy） =====
   proxyMode: ProxyMode;            // 顶层的 3 个单选
   proxySubType: ProxySubType;      // 手动设置内的 HTTP/SOCKS
-  proxyServer: string;
+  proxyServer: string;             // 当前选中类型的地址（连接时使用）
   proxyPort: number;
-  proxyUsername: string;           // 代理认证用户名（空=不认证，对齐原版 proxy 认证）
+  proxyHttpServer: string;         // HTTP 单独保存，切换单选时换回
+  proxyHttpPort: number;
+  proxySocksServer: string;        // SOCKS 单独保存
+  proxySocksPort: number;
+  proxyUsername: string;           // 代理认证用户名（空=代理不要求认证时不发送）
   proxyPassword: string;           // 代理认证密码
 
   // ===== 高级（Advanced） =====
@@ -145,6 +149,10 @@ export function defaultSettings(): VpnSettings {
     proxySubType: ProxySubType.HTTP,
     proxyServer: '',
     proxyPort: 8080,
+    proxyHttpServer: '',
+    proxyHttpPort: 8080,
+    proxySocksServer: '',
+    proxySocksPort: 1080,
     proxyUsername: '',
     proxyPassword: '',
 
@@ -220,8 +228,19 @@ export class SettingsStore {
       s.proxySubType = (await this.prefs.get('proxy_sub_type', s.proxySubType)) as number;
       s.proxyServer = (await this.prefs.get('proxy_server', s.proxyServer)) as string;
       s.proxyPort = (await this.prefs.get('proxy_port', s.proxyPort)) as number;
+      s.proxyHttpServer = (await this.prefs.get('proxy_http_address', s.proxyServer)) as string;
+      s.proxyHttpPort = (await this.prefs.get('proxy_http_port', s.proxyPort)) as number;
+      s.proxySocksServer = (await this.prefs.get('proxy_socks_address', '')) as string;
+      s.proxySocksPort = (await this.prefs.get('proxy_socks_port', 1080)) as number;
       s.proxyUsername = (await this.prefs.get('proxy_username', s.proxyUsername)) as string;
       s.proxyPassword = (await this.prefs.get('proxy_password', s.proxyPassword)) as string;
+      if (s.proxySubType === ProxySubType.SOCKS) {
+        s.proxyServer = s.proxySocksServer;
+        s.proxyPort = s.proxySocksPort;
+      } else {
+        s.proxyServer = s.proxyHttpServer;
+        s.proxyPort = s.proxyHttpPort;
+      }
 
       // 高级
       s.configDir = (await this.prefs.get('config_dir', s.configDir)) as string;
@@ -274,6 +293,10 @@ export class SettingsStore {
       await this.prefs.put('proxy_sub_type', s.proxySubType);
       await this.prefs.put('proxy_server', s.proxyServer);
       await this.prefs.put('proxy_port', s.proxyPort);
+      await this.prefs.put('proxy_http_address', s.proxyHttpServer);
+      await this.prefs.put('proxy_http_port', s.proxyHttpPort);
+      await this.prefs.put('proxy_socks_address', s.proxySocksServer);
+      await this.prefs.put('proxy_socks_port', s.proxySocksPort);
       await this.prefs.put('proxy_username', s.proxyUsername);
       await this.prefs.put('proxy_password', s.proxyPassword);
 

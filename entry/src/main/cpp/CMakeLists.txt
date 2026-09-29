@@ -56,4 +56,4 @@ add_library(entry SHARED
     management_client.c
     ${OPENVPN_CORE_SRC}
 )
-target_link_libraries(entry PUBLIC libace_napi.z.so libhilog_ndk.z.so ${OPENSSL_LIBS} z)
+target_link_libraries(entry PUBLIC libace_napi.z.so libhilog_ndk.z.so libnet_connection.so ${OPENSSL_LIBS} z)

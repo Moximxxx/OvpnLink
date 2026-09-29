@@ -414,6 +414,14 @@ static void *server_thread_main(void *arg)
             /* 日志推送（log on all） */
             parse_log(line);
 
+            /* >PROXY:序号,TCP|UDP,主机 。必须在本线程立刻回答，OpenVPN 在等这条命令。 */
+            const char *proxy_at = strstr(line, ">PROXY:");
+            if (proxy_at != NULL)
+            {
+                extern void ovpn_reply_proxy_query(const char *body);
+                ovpn_reply_proxy_query(proxy_at + 7);
+            }
+
             /* 检查是否是密码请求 */
             const char *auth_type = parse_auth_type(line);
             if (auth_type)

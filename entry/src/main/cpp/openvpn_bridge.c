@@ -15,6 +15,9 @@
 #include <errno.h>
 #include <signal.h>
 #include <hilog/log.h>
+#ifdef __OHOS__
+#include <network/netmanager/net_connection.h>
+#endif
 
 #include "management_client.h"
 
@@ -128,8 +131,8 @@ static volatile int g_exit_status = -999;  /* 记录退出状态码 */
 
 /* ---------------- 连接选项（来自 ArkTS 设置页，对齐原版 GUI） ----------------
  * 原版 GUI 在每次连接时把这些选项拼进 OpenVPN 命令行（openvpn.c:BuildCommandLine）：
- *   - 代理：proxy_source != config 时加 --management-query-proxy，GUI 应答地址端口；
- *     鸿蒙简化：手动设置直接注入 --http-proxy/--socks-proxy（OpenVPN 原生参数）。
+ *   - 代理：proxy_source != config 时加 --management-query-proxy，GUI 应答地址端口。
+ *     手动代理用设置里的地址；系统代理用 OH_NetConn_GetDefaultHttpProxy。
  *   - 日志：log_append 控制 openvpn.log 追加/覆盖。
  *   - 管理端口：mgmt_port_offset + 配置 id（我们 unix socket 用偏移命名区分）。
  * 这些值在 ovpn_start 创建线程前由 NAPI 层设置，跨连接有效（设置改变下次连接生效）。 */
@@ -139,6 +142,8 @@ static char g_proxy_server[256] = {0};
 static int g_proxy_port = 0;
 static char g_proxy_username[128] = {0};  /* 代理认证用户名（空=不认证） */
 static char g_proxy_password[128] = {0};  /* 代理认证密码 */
+static char g_socks_auth_file[512] = {0}; /* SOCKS 用户名密码文件，仅用户名非空时有效 */
+static char g_auth_type[64] = "Auth";     /* 最近一次管理接口密码请求的类型 */
 static int g_append_log = 1;         /* 1=追加 0=覆盖（OpenVPN 连接日志） */
 static int g_mgmt_port_offset = 25340;
 static char g_auth_file[512] = {0}; /* CLI 凭据文件（--auth-user-pass <file>，无头模式） */
@@ -239,15 +244,43 @@ void ovpn_set_auth_callback(void (*auth_cb)(const char *type))
     g_auth_request_cb = auth_cb;
 }
 
+static int proxy_auth_type(const char *type)
+{
+    return type != NULL
+        && (strcmp(type, "HTTP Proxy") == 0 || strcmp(type, "SOCKS Proxy") == 0);
+}
+
 /* Management 客户端认证请求处理 */
 static void on_auth_request(const char *type)
 {
+    if (type != NULL && type[0] != '\0')
+    {
+        snprintf(g_auth_type, sizeof(g_auth_type), "%s", type);
+    }
+    else
+    {
+        snprintf(g_auth_type, sizeof(g_auth_type), "%s", "Auth");
+    }
+
+    /* 手动代理已填账号时直接回答。系统代理没有账号字段，407 仍走对话框。 */
+    if (g_proxy_mode == 2 && proxy_auth_type(type) && g_proxy_username[0] != '\0')
+    {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "proxy auth from settings: %s", type);
+        debug_log(buf);
+        mgmt_client_send_auth(type, g_proxy_username, g_proxy_password);
+        return;
+    }
+
     debug_log("AUTH_REQUEST received");
     if (g_auth_request_cb)
     {
-        g_auth_request_cb(type);
+        g_auth_request_cb(g_auth_type);
     }
-    emit_status("AUTH_REQUEST");
+    if (!proxy_auth_type(type))
+    {
+        emit_status("AUTH_REQUEST");
+    }
 }
 
 /* Management 客户端 tun 设备请求处理 */
@@ -334,8 +367,233 @@ void ovpn_set_state_callback(void (*cb)(const char *state, const char *detail))
 /* 从 NAPI 层调用，发送认证信息 */
 int ovpn_send_auth(const char *username, const char *password)
 {
-    debug_log("ovpn_send_auth called");
-    return mgmt_client_send_auth("Auth", username, password);
+    char buf[96];
+    snprintf(buf, sizeof(buf), "ovpn_send_auth type=%s", g_auth_type);
+    debug_log(buf);
+    return mgmt_client_send_auth(g_auth_type, username, password);
+}
+
+/* SOCKS 需要认证时，把用户名和密码写成 OpenVPN 认识的两行文件。 */
+const char *ovpn_socks_auth_file(void)
+{
+    return g_socks_auth_file;
+}
+
+static void prepare_socks_auth_file(void)
+{
+    g_socks_auth_file[0] = '\0';
+    if (g_proxy_mode != 2 || g_proxy_sub_type != 1 || g_proxy_username[0] == '\0')
+    {
+        return;
+    }
+
+    char path[512];
+    snprintf(path, sizeof(path), "/data/storage/el2/base/haps/entry/files/proxy-socks.auth");
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+    {
+        debug_log("failed to write socks auth file");
+        return;
+    }
+    char body[320];
+    int n = snprintf(body, sizeof(body), "%s\n%s\n", g_proxy_username, g_proxy_password);
+    if (n > 0)
+    {
+        ssize_t w = write(fd, body, (size_t)n);
+        if (w != n)
+        {
+            debug_log("socks auth file short write");
+        }
+    }
+    close(fd);
+    snprintf(g_socks_auth_file, sizeof(g_socks_auth_file), "%s", path);
+    debug_log("socks auth file ready");
+}
+
+#ifdef __OHOS__
+static int ascii_lower(int c)
+{
+    if (c >= 'A' && c <= 'Z')
+    {
+        return c + ('a' - 'A');
+    }
+    return c;
+}
+
+static int mem_ieq(const char *a, const char *b, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+    {
+        if (ascii_lower((unsigned char)a[i]) != ascii_lower((unsigned char)b[i]))
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* 排除列表：完全匹配、子域名，或「主机:端口」。单独的 * 表示不走代理。 */
+static int exclusion_hit(const char *host, const char *pat)
+{
+    size_t hlen;
+    size_t plen;
+    if (host == NULL || pat == NULL || pat[0] == '\0' || strcmp(pat, "*") == 0)
+    {
+        return 0;
+    }
+    hlen = strlen(host);
+    plen = strlen(pat);
+    if (hlen == plen && mem_ieq(host, pat, plen))
+    {
+        return 1;
+    }
+    if (hlen > plen && host[hlen - plen - 1] == '.' && mem_ieq(host + (hlen - plen), pat, plen))
+    {
+        return 1;
+    }
+    if (hlen > plen && host[plen] == ':' && mem_ieq(host, pat, plen))
+    {
+        return 1;
+    }
+    return 0;
+}
+
+static int system_proxy_bypassed(const char *remote, const NetConn_HttpProxy *proxy)
+{
+    int n;
+    int i;
+    if (remote == NULL || remote[0] == '\0' || proxy->exclusionListSize <= 0)
+    {
+        return 0;
+    }
+    n = proxy->exclusionListSize;
+    if (n > NETCONN_MAX_EXCLUSION_SIZE)
+    {
+        n = NETCONN_MAX_EXCLUSION_SIZE;
+    }
+    if (n == 1 && strcmp(proxy->exclusionList[0], "*") == 0)
+    {
+        return 1;
+    }
+    for (i = 0; i < n; i++)
+    {
+        if (exclusion_hit(remote, proxy->exclusionList[i]))
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void send_proxy_none(const char *why)
+{
+    debug_log(why);
+    mgmt_client_send_cmd("proxy NONE\n");
+}
+
+/* 系统设置只有 HTTP 代理。UDP 不能走 HTTP 代理，回答直连。 */
+static void reply_system_http_proxy(const char *proto, const char *remote)
+{
+    NetConn_HttpProxy *proxy;
+    int32_t rc;
+    char cmd[640];
+    char buf[160];
+
+    if (strcmp(proto, "TCP") != 0)
+    {
+        send_proxy_none("system HTTP proxy skipped: remote is not TCP");
+        return;
+    }
+    proxy = (NetConn_HttpProxy *)calloc(1, sizeof(*proxy));
+    if (proxy == NULL)
+    {
+        send_proxy_none("system proxy alloc failed");
+        return;
+    }
+    rc = OH_NetConn_GetDefaultHttpProxy(proxy);
+    if (rc != 0 || proxy->host[0] == '\0' || proxy->port == 0)
+    {
+        snprintf(buf, sizeof(buf), "system proxy unavailable: rc=%d", (int)rc);
+        free(proxy);
+        send_proxy_none(buf);
+        return;
+    }
+    if (strpbrk(proxy->host, " \t\r\n") != NULL)
+    {
+        free(proxy);
+        send_proxy_none("system proxy host rejected");
+        return;
+    }
+    if (system_proxy_bypassed(remote, proxy))
+    {
+        free(proxy);
+        send_proxy_none("system proxy bypasses this host");
+        return;
+    }
+    snprintf(cmd, sizeof(cmd), "proxy HTTP %s %u\n", proxy->host, (unsigned)proxy->port);
+    free(proxy);
+    debug_log(cmd);
+    mgmt_client_send_cmd(cmd);
+}
+#endif
+
+/* 回答 OpenVPN 的 >PROXY:序号,TCP|UDP,主机 。HTTP 只在 TCP 上生效。 */
+void ovpn_reply_proxy_query(const char *body)
+{
+    char proto[16] = {0};
+    char remote[256] = {0};
+    const char *comma1 = body != NULL ? strchr(body, ',') : NULL;
+    const char *comma2 = comma1 != NULL ? strchr(comma1 + 1, ',') : NULL;
+    if (comma1 != NULL && comma2 != NULL)
+    {
+        size_t len = (size_t)(comma2 - comma1 - 1);
+        if (len >= sizeof(proto))
+        {
+            len = sizeof(proto) - 1;
+        }
+        memcpy(proto, comma1 + 1, len);
+        proto[len] = '\0';
+
+        len = 0;
+        while (comma2[1 + len] != '\0' && comma2[1 + len] != '\r' && comma2[1 + len] != '\n'
+            && len + 1 < sizeof(remote))
+        {
+            remote[len] = comma2[1 + len];
+            len++;
+        }
+        remote[len] = '\0';
+    }
+
+    char cmd[640];
+    int manual = (g_proxy_mode == 2 && g_proxy_server[0] != '\0' && g_proxy_port > 0);
+    int socks = (g_proxy_sub_type == 1);
+    int http_on_tcp = (!socks && strcmp(proto, "TCP") == 0);
+    if (manual && (socks || http_on_tcp))
+    {
+        const char *kind = socks ? "SOCKS" : "HTTP";
+        snprintf(cmd, sizeof(cmd), "proxy %s %s %d\n", kind, g_proxy_server, g_proxy_port);
+        debug_log(cmd);
+        mgmt_client_send_cmd(cmd);
+        return;
+    }
+    if (g_proxy_mode == 1)
+    {
+#ifdef __OHOS__
+        reply_system_http_proxy(proto, remote);
+#else
+        debug_log("system proxy is not available, direct connect");
+        mgmt_client_send_cmd("proxy NONE\n");
+#endif
+        return;
+    }
+    if (manual && !socks)
+    {
+        debug_log("manual HTTP proxy skipped: remote is not TCP");
+    }
+    snprintf(cmd, sizeof(cmd), "proxy NONE\n");
+    debug_log(cmd);
+    mgmt_client_send_cmd(cmd);
 }
 
 void ovpn_set_config_path(const char *path)
@@ -733,35 +991,12 @@ static void core_thread_run(void)
         argv[ac++] = (char *)"--verb";
         argv[ac++] = (char *)"4";                              /* 日志级别（Windows 同款可见性） */
 
-        /* 手动代理（proxy_mode=2）：注入 --http-proxy host port [user pass] / --socks-proxy host port */
-        if (g_proxy_mode == 2 && g_proxy_server[0] != '\0' && g_proxy_port > 0)
+        /* 非「使用配置文件」时，由管理接口在每条远端上回答代理，而不是把用户名拼进启动参数。 */
+        prepare_socks_auth_file();
+        if (g_proxy_mode != 0)
         {
-            char port_buf[16];
-            snprintf(port_buf, sizeof(port_buf), "%d", g_proxy_port);
-            if (g_proxy_sub_type == 1)
-            {
-                argv[ac++] = (char *)"--socks-proxy";
-            }
-            else
-            {
-                argv[ac++] = (char *)"--http-proxy";
-            }
-            argv[ac++] = g_proxy_server;
-            argv[ac++] = port_buf;
-            /* 代理认证（用户名非空时追加 user pass，对齐原版代理认证弹窗） */
-            if (g_proxy_username[0] != '\0')
-            {
-                argv[ac++] = g_proxy_username;
-                argv[ac++] = g_proxy_password;
-                char proxy_auth_buf[320];
-                snprintf(proxy_auth_buf, sizeof(proxy_auth_buf),
-                         "proxy auth injected: user=%s", g_proxy_username);
-                debug_log(proxy_auth_buf);
-            }
-            char proxy_buf[320];
-            snprintf(proxy_buf, sizeof(proxy_buf), "proxy injected: type=%d server=%s port=%d",
-                     g_proxy_sub_type, g_proxy_server, g_proxy_port);
-            debug_log(proxy_buf);
+            argv[ac++] = (char *)"--management-query-proxy";
+            debug_log("management-query-proxy enabled");
         }
         argv[ac] = NULL;
         int argc = ac;

@@ -62,9 +62,34 @@ struct Settings {
     }
   }
 
+  /** 把当前输入框写回 HTTP 或 SOCKS 那一套，再让 proxyServer 指向正在用的那套。 */
+  private flushProxyFields(): void {
+    if (this.settings.proxySubType === ProxySubType.SOCKS) {
+      this.settings.proxySocksServer = this.settings.proxyServer;
+      this.settings.proxySocksPort = this.settings.proxyPort;
+    } else {
+      this.settings.proxyHttpServer = this.settings.proxyServer;
+      this.settings.proxyHttpPort = this.settings.proxyPort;
+    }
+  }
+
+  /** 切换 HTTP / SOCKS 时换出各自保存的地址和端口。 */
+  private selectProxySub(next: number): void {
+    this.flushProxyFields();
+    this.settings.proxySubType = next;
+    if (next === ProxySubType.SOCKS) {
+      this.settings.proxyServer = this.settings.proxySocksServer;
+      this.settings.proxyPort = this.settings.proxySocksPort > 0 ? this.settings.proxySocksPort : 1080;
+    } else {
+      this.settings.proxyServer = this.settings.proxyHttpServer;
+      this.settings.proxyPort = this.settings.proxyHttpPort > 0 ? this.settings.proxyHttpPort : 8080;
+    }
+  }
+
   /** 保存并返回（对齐原版设置对话框 OK 行为） */
   private async saveSettings(): Promise<void> {
     try {
+      this.flushProxyFields();
       await SettingsStore.getInstance().save(this.settings);
       hilog.info(DOMAIN, TAG, 'settings saved by user');
       emitter.emit({ eventId: SETTINGS_SAVED_EVENT });
@@ -379,75 +404,106 @@ struct Settings {
             this.settings.proxyMode = v;
           })
 
-          if (this.settings.proxyMode === ProxyMode.MANUAL) {
-            Column({ space: 8 }) {
-              Row({ space: 24 }) {
-                this.RadioRow('proxySub', 'proxySub_http', ProxySubType.HTTP, this.settings.proxySubType, 'HTTP 代理', (v: number) => {
-                  this.settings.proxySubType = v;
-                })
-                this.RadioRow('proxySub', 'proxySub_socks', ProxySubType.SOCKS, this.settings.proxySubType, 'SOCKS 代理', (v: number) => {
-                  this.settings.proxySubType = v;
-                })
-              }
+          Column({ space: 8 }) {
+            if (this.settings.proxyMode === ProxyMode.MANUAL) {
+              Row() {
+                Row() {
+                  this.RadioRow('proxySub', 'proxySub_http', ProxySubType.HTTP, this.settings.proxySubType, 'HTTP 代理', (v: number) => {
+                    this.selectProxySub(v);
+                  })
+                }.width('50%')
 
-              Row({ space: 10 }) {
-                Text('地址：').fontSize(13).fontColor('#404040').width(48)
-                TextInput({ text: this.settings.proxyServer })
-                  .layoutWeight(1)
-                  .height(30)
-                  .fontSize(13)
-                  .backgroundColor('#fff')
-                  .border({ width: 1, color: '#b0b0b0' })
-                  .onChange((v: string) => {
-                    this.settings.proxyServer = v;
+                Row() {
+                  this.RadioRow('proxySub', 'proxySub_socks', ProxySubType.SOCKS, this.settings.proxySubType, 'SOCKS 代理', (v: number) => {
+                    this.selectProxySub(v);
                   })
-                Text('端口：').fontSize(13).fontColor('#404040').width(48)
-                TextInput({ text: this.settings.proxyPort.toString() })
-                  .width(72)
-                  .height(30)
-                  .fontSize(13)
-                  .type(InputType.Number)
-                  .backgroundColor('#fff')
-                  .border({ width: 1, color: '#b0b0b0' })
-                  .onChange((v: string) => {
-                    const n: number = parseInt(v, 10);
-                    if (!Number.isNaN(n)) {
-                      this.settings.proxyPort = n;
-                    }
-                  })
+                }.width('50%')
               }
               .width('100%')
+              .key('proxySubOn')
+            } else {
+              Row() {
+                Row() {
+                  this.RadioRow('proxySubOff', 'proxySubOff_http', ProxySubType.HTTP, this.settings.proxySubType, 'HTTP 代理', (v: number) => {
+                  }, false)
+                }.width('50%')
 
-              /* 代理认证（对齐原版 --http-proxy host port user pass；空则不传） */
-              Row({ space: 10 }) {
-                Text('用户名：').fontSize(13).fontColor('#404040').width(48)
-                TextInput({ text: this.settings.proxyUsername })
-                  .layoutWeight(1)
-                  .height(30)
-                  .fontSize(13)
-                  .backgroundColor('#fff')
-                  .border({ width: 1, color: '#b0b0b0' })
-                  .onChange((v: string) => {
-                    this.settings.proxyUsername = v;
-                  })
-                Text('密码：').fontSize(13).fontColor('#404040').width(48)
-                TextInput({ text: this.settings.proxyPassword })
-                  .layoutWeight(1)
-                  .height(30)
-                  .fontSize(13)
-                  .type(InputType.Password)
-                  .backgroundColor('#fff')
-                  .border({ width: 1, color: '#b0b0b0' })
-                  .onChange((v: string) => {
-                    this.settings.proxyPassword = v;
-                  })
+                Row() {
+                  this.RadioRow('proxySubOff', 'proxySubOff_socks', ProxySubType.SOCKS, this.settings.proxySubType, 'SOCKS 代理', (v: number) => {
+                  }, false)
+                }.width('50%')
               }
               .width('100%')
+              .hitTestBehavior(HitTestMode.None)
+              .key('proxySubOff')
+            }
+
+            Row({ space: 10 }) {
+              Text('地址：').fontSize(13).fontColor('#404040').width(48)
+              TextInput({ text: this.settings.proxyServer })
+                .layoutWeight(1)
+                .height(30)
+                .fontSize(13)
+                .enabled(this.settings.proxyMode === ProxyMode.MANUAL)
+                .backgroundColor('#fff')
+                .border({ width: 1, color: '#b0b0b0' })
+                .onChange((v: string) => {
+                  this.settings.proxyServer = v;
+                })
+              Text('端口：').fontSize(13).fontColor('#404040').width(48)
+              TextInput({ text: this.settings.proxyPort.toString() })
+                .width(72)
+                .height(30)
+                .fontSize(13)
+                .type(InputType.Number)
+                .enabled(this.settings.proxyMode === ProxyMode.MANUAL)
+                .backgroundColor('#fff')
+                .border({ width: 1, color: '#b0b0b0' })
+                .onChange((v: string) => {
+                  const n: number = parseInt(v, 10);
+                  if (!Number.isNaN(n)) {
+                    this.settings.proxyPort = n;
+                  }
+                })
             }
             .width('100%')
-            .padding({ left: 24 })
-            .alignItems(HorizontalAlign.Start)
+
+            Row({ space: 10 }) {
+              Text('用户名：').fontSize(13).fontColor('#404040').width(48)
+              TextInput({ text: this.settings.proxyUsername })
+                .layoutWeight(1)
+                .height(30)
+                .fontSize(13)
+                .enabled(this.settings.proxyMode === ProxyMode.MANUAL)
+                .backgroundColor('#fff')
+                .border({ width: 1, color: '#b0b0b0' })
+                .onChange((v: string) => {
+                  this.settings.proxyUsername = v;
+                })
+              Text('密码：').fontSize(13).fontColor('#404040').width(48)
+              TextInput({ text: this.settings.proxyPassword })
+                .layoutWeight(1)
+                .height(30)
+                .fontSize(13)
+                .type(InputType.Password)
+                .enabled(this.settings.proxyMode === ProxyMode.MANUAL)
+                .backgroundColor('#fff')
+                .border({ width: 1, color: '#b0b0b0' })
+                .onChange((v: string) => {
+                  this.settings.proxyPassword = v;
+                })
+            }
+            .width('100%')
+
+            Text('HTTP 只用于 TCP。SOCKS 用于 TCP 和 UDP。用户名为空则不发送代理认证。')
+              .fontSize(11)
+              .fontColor('#8b949e')
+              .width('100%')
           }
+          .width('100%')
+          .padding({ left: 24 })
+          .alignItems(HorizontalAlign.Start)
+          .opacity(this.settings.proxyMode === ProxyMode.MANUAL ? 1 : 0.45)
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
@@ -822,22 +878,29 @@ struct Settings {
 
   /** 单行单选（独占一行的 Radio + 文字） */
   @Builder
-  RadioRow(groupHint: string, value: string, myValue: number, selected: number, label: string, onChange: (v: number) => void) {
+  RadioRow(groupHint: string, value: string, myValue: number, selected: number, label: string,
+    onChange: (v: number) => void, enabled?: boolean) {
     Row() {
       Radio({ value: value, group: groupHint })
         .checked(selected === myValue)
+        .enabled(enabled !== false)
         .onChange((checked: boolean) => {
-          if (checked) {
+          if (checked && enabled !== false) {
             onChange(myValue);
           }
         })
       Text(label)
         .fontSize(13)
-        .fontColor('#202020')
+        .fontColor(enabled !== false ? '#202020' : '#b0b0b0')
         .margin({ left: 8 })
         .layoutWeight(1)
     }
     .width('100%')
+    .onClick(() => {
+      if (enabled !== false) {
+        onChange(myValue);
+      }
+    })
   }
 
   /** "label + 路径 + '-' 按钮" 行（只读展示长路径）

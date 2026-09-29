@@ -75,6 +75,8 @@ struct Index {
   @State authUsername: string = '';
   @State authPassword: string = '';
   @State savePassword: boolean = false;
+  @State authIsProxy: boolean = false;
+  @State authCaption: string = '';
 
   /* C 层 OpenVPN 是否在运行（定时查询，用于按钮权威状态） */
   @State @Watch('syncVpnActive') coreRunning: boolean = false;
@@ -817,7 +819,18 @@ struct Index {
     }
   }
 
-  private onExtAuth(_info: string): void {
+  private onExtAuth(info: string): void {
+    if (info === 'HTTP Proxy' || info === 'SOCKS Proxy') {
+      this.authIsProxy = true;
+      this.authCaption = info === 'HTTP Proxy' ? 'HTTP 代理认证' : 'SOCKS 代理认证';
+      this.authUsername = '';
+      this.authPassword = '';
+      this.showAuthDialog = true;
+      this.showMainWindow();
+      return;
+    }
+    this.authIsProxy = false;
+    this.authCaption = '';
     const nowMs: number = Date.now();
     if (this.showAuthDialog) {
       return;
@@ -1203,6 +1216,7 @@ struct Index {
     try {
       hilog.info(DOMAIN, TAG, 'Auth cancelled, stopping connection');
       this.showAuthDialog = false;
+      this.authIsProxy = false;
       this.cachedUsername = '';
       this.cachedPassword = '';
       this.stopVpnSession();
@@ -1451,7 +1465,7 @@ struct Index {
           .height(16)
           .margin({ right: 8 })
 
-        Text(this.configName)
+        Text(this.authIsProxy ? this.authCaption : this.configName)
           .fontSize(12)
           .fontColor('#000000')
           .fontWeight(FontWeight.Medium)
@@ -1525,22 +1539,24 @@ struct Index {
             .padding({ left: 80 })
         }
 
-        Row() {
-          Checkbox({ name: 'save' })
-            .select(this.savePassword)
-            .width(16)
-            .height(16)
-            .margin({ right: 6 })
-            .onChange((value: boolean) => {
-              this.savePassword = value;
-            })
+        if (!this.authIsProxy) {
+          Row() {
+            Checkbox({ name: 'save' })
+              .select(this.savePassword)
+              .width(16)
+              .height(16)
+              .margin({ right: 6 })
+              .onChange((value: boolean) => {
+                this.savePassword = value;
+              })
 
-          Text('保存密码')
-            .fontSize(12)
-            .fontColor('#000000')
+            Text('保存密码')
+              .fontSize(12)
+              .fontColor('#000000')
+          }
+          .width('100%')
+          .padding({ left: 80 })
         }
-        .width('100%')
-        .padding({ left: 80 })
 
         Row({ space: 12 }) {
           Button('确定')
@@ -1554,15 +1570,18 @@ struct Index {
       VpnIpc.publishToExt('sendAuth', '', this.authUsername, this.authPassword);
       hilog.info(DOMAIN, TAG, 'sendAuth posted to VpnExtAbility');
                 this.showAuthDialog = false;
-                /* 会话内缓存（OpenVPN 重试时不重复弹窗） */
-                this.cachedUsername = this.authUsername;
-                this.cachedPassword = this.authPassword;
-                /* 勾选"保存密码"→ 持久化（下次连接自动认证，对齐原版 allow_password） */
-                if (this.savePassword && this.authUsername !== '' && this.authPassword !== '') {
-                  SettingsStore.getInstance().saveCredentials(
-                    this.configName, this.authUsername, this.authPassword);
-                  appFileLog(`credentials saved for ${this.configName}`);
+                if (!this.authIsProxy) {
+                  /* 会话内缓存（OpenVPN 重试时不重复弹窗） */
+                  this.cachedUsername = this.authUsername;
+                  this.cachedPassword = this.authPassword;
+                  /* 勾选"保存密码"→ 持久化（下次连接自动认证，对齐原版 allow_password） */
+                  if (this.savePassword && this.authUsername !== '' && this.authPassword !== '') {
+                    SettingsStore.getInstance().saveCredentials(
+                      this.configName, this.authUsername, this.authPassword);
+                    appFileLog(`credentials saved for ${this.configName}`);
+                  }
                 }
+                this.authIsProxy = false;
               } catch (err) {
                 hilog.error(DOMAIN, TAG, `Auth error: ${JSON.stringify(err)}`);
               }

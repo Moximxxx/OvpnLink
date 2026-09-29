@@ -229,6 +229,16 @@ management_callback_proxy_cmd(void *arg, const char **p)
         {
             ce->socks_proxy_server = string_alloc(p[2], gc);
             ce->socks_proxy_port = string_alloc(p[3], gc);
+#ifdef __OHOS__
+            {
+                extern const char *ovpn_socks_auth_file(void);
+                const char *auth_file = ovpn_socks_auth_file();
+                if (auth_file != NULL && auth_file[0] != '\0')
+                {
+                    ce->socks_proxy_authfile = string_alloc(auth_file, gc);
+                }
+            }
+#endif
             ret = true;
         }
     }
