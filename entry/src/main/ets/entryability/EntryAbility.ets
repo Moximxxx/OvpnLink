@@ -2,6 +2,7 @@ import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.Ab
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { emitter } from '@kit.BasicServicesKit';
+import { AppWindows, EXIT_CONFIRM_EVENT } from '../common/AppWindows';
 
 const DOMAIN = 0x0000;
 const TAG = 'EntryAbility';
@@ -88,9 +89,45 @@ export default class EntryAbility extends UIAbility {
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onDestroy');
   }
 
+  /**
+   * 预关闭。窗口右上角关闭、托盘系统「退出」都会先到这里，此时界面还在。
+   * 返回 true 取消本次销毁，返回 false 允许退出。
+   * 有活动连接时拦住，并让主界面弹出确认框；点「是」后再 terminateSelf。
+   * 必须在 module.json5 声明 ohos.permission.PREPARE_APP_TERMINATE，
+   * 否则系统侧 PrepareTerminateAbility 失败，窗口会被直接关掉。
+   */
+  onPrepareToTerminate(): boolean {
+    return this.blockExitIfVpnActive();
+  }
+
+  onPrepareToTerminateAsync(): Promise<boolean> {
+    return Promise.resolve(this.blockExitIfVpnActive());
+  }
+
+  private blockExitIfVpnActive(): boolean {
+    if (AppStorage.get<boolean>('exitConfirmed') === true) {
+      hilog.info(DOMAIN, TAG, 'prepare terminate: exit confirmed');
+      return false;
+    }
+    const active: boolean = AppStorage.get<boolean>('vpnActive') ?? false;
+    hilog.info(DOMAIN, TAG, 'prepare terminate: vpnActive=%{public}s', active ? 'yes' : 'no');
+    if (!active) {
+      return false;
+    }
+    const main = AppWindows.mainWindow();
+    if (main !== null) {
+      main.showWindow().catch((e: Object) => {
+        hilog.warn(DOMAIN, TAG, 'show window for exit confirm: %{public}s', JSON.stringify(e));
+      });
+    }
+    emitter.emit({ eventId: EXIT_CONFIRM_EVENT });
+    return true;
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
     // Main window is created, set main page for this ability
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onWindowStageCreate');
+    AppWindows.bind(windowStage);
 
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {

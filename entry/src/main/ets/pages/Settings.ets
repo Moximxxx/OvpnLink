@@ -19,6 +19,7 @@
 
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
+import { emitter } from '@kit.BasicServicesKit';
 import {
   SettingsStore,
   ProxyMode,
@@ -30,6 +31,7 @@ import {
   VpnSettings,
   defaultSettings
 } from '../common/SettingsStore';
+import { AppWindows, SETTINGS_SAVED_EVENT } from '../common/AppWindows';
 
 const DOMAIN = 0x0001;
 const TAG = 'OpenVpnSettings';
@@ -65,14 +67,15 @@ struct Settings {
     try {
       await SettingsStore.getInstance().save(this.settings);
       hilog.info(DOMAIN, TAG, 'settings saved by user');
-      this.getUIContext().getRouter().back();
+      emitter.emit({ eventId: SETTINGS_SAVED_EVENT });
+      AppWindows.closeSettings();
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'save error: %{public}s', JSON.stringify(e));
     }
   }
 
   private closePage(): void {
-    this.getUIContext().getRouter().back();
+    AppWindows.closeSettings();
   }
 
   /** 清除全部已保存凭据（确认后执行，防止误操作） */
@@ -118,29 +121,44 @@ struct Settings {
       // 顶部标题栏（仿照原版 "OpenVPN - 设置" 标题）
       // ============================================================
       Row() {
-        Image($r('app.media.openvpn'))
-          .width(20)
-          .height(20)
-          .margin({ right: 6 })
-          .objectFit(ImageFit.Contain)
+        Row() {
+          Image($r('app.media.openvpn'))
+            .width(20)
+            .height(20)
+            .margin({ right: 6 })
+            .objectFit(ImageFit.Contain)
 
-        Text('OvpnLink - 设置')
-          .fontSize(14)
-          .fontColor('#202020')
-          .layoutWeight(1)
+          Text('OvpnLink - 设置')
+            .fontSize(14)
+            .fontColor('#202020')
+            .layoutWeight(1)
+        }
+        .layoutWeight(1)
+        .height(40)
+        .alignItems(VerticalAlign.Center)
+        .onMouse((event: MouseEvent) => {
+          if (event.button === MouseButton.Left && event.action === MouseAction.Press) {
+            AppWindows.startMoveSettings();
+          }
+        })
+        .onTouch((event: TouchEvent) => {
+          if (event.type === TouchType.Down) {
+            AppWindows.startMoveSettings();
+          }
+        })
 
         Text('×')
           .fontSize(22)
           .fontColor('#606060')
-          .width(28)
-          .height(28)
+          .width(36)
+          .height(36)
           .textAlign(TextAlign.Center)
           .onClick(() => {
             this.closePage();
           })
       }
       .width('100%')
-      .padding({ left: 12, right: 8, top: 8, bottom: 8 })
+      .padding({ left: 12, right: 4 })
       .backgroundColor('#fafafa')
       .border({ width: { bottom: 1 }, color: '#dcdcdc' })
 

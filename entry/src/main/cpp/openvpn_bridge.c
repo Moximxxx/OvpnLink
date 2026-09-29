@@ -84,10 +84,10 @@ void ovpn_log_msg(unsigned int flags, const char *msg)
 /* management log on all 推送的日志回调（NAPI 层设置） */
 static void (*g_mgmt_log_cb)(const char *formatted) = NULL;
 
-/* 连接日志文件（对齐原版 log_append：追加 / 每次连接覆盖）。
- * OpenVPN 的 log on all 消息在此落地为 openvpn.log，
- * append=1 追加（O_APPEND），append=0 时每次连接前清空（O_TRUNC）。 */
-static const char *g_conn_log_path = "/data/storage/el2/base/cache/openvpn.log";
+/* 连接日志文件（对齐原版 log_dir\<配置名>.log，追加 / 每次连接覆盖）。
+ * 文件名规则与 ets/common/ProfileLog.ets 的 connectionLogName 一致：
+ * 控制字符和 <>:"/\|?*; 换成下划线。 */
+static char g_conn_log_path[512] = "/data/storage/el2/base/cache/openvpn.log";
 
 static void on_mgmt_log(const char *formatted)
 {
@@ -211,6 +211,21 @@ static void (*g_status_cb)(const char *msg) = NULL;
 static void (*g_log_cb)(const char *line) = NULL;
 static void (*g_auth_request_cb)(const char *type) = NULL;  /* 认证请求回调 */
 
+static pthread_mutex_t g_ipv6_config_mutex = PTHREAD_MUTEX_INITIALIZER;
+static char g_ipv6_config[128] = {0};
+/* ROUTE6 在 OPENTUN 之前到达，创建 VpnConfig 时一次性写入。
+ * redirect-gateway ipv6 会下发 ::/3、2000::/4、3000::/4、fc00::/7，而不是 ::/0。 */
+#define OVPN_IPV6_ROUTE_MAX 64
+#define OVPN_IPV6_ROUTE_LEN 80
+static char g_ipv6_routes[OVPN_IPV6_ROUTE_MAX][OVPN_IPV6_ROUTE_LEN];
+static int g_ipv6_route_count = 0;
+
+static void clear_ipv6_cache_locked(void)
+{
+    g_ipv6_config[0] = '\0';
+    g_ipv6_route_count = 0;
+}
+
 static void emit_status(const char *msg);
 
 void ovpn_set_callbacks(void (*status_cb)(const char *), void (*log_cb)(const char *))
@@ -332,6 +347,36 @@ void ovpn_set_config_path(const char *path)
     }
 }
 
+/* 按配置名确定本次连接日志路径。name 是界面上的配置名，可含子目录斜杠。 */
+void ovpn_set_log_name(const char *name)
+{
+    char safe[256];
+    size_t n = 0;
+    const char *src = (name && name[0] != '\0') ? name : "openvpn";
+    const char *bad = "<>:\"/\\|?*;";
+
+    while (src[n] != '\0' && n + 1 < sizeof(safe))
+    {
+        unsigned char c = (unsigned char)src[n];
+        if (c < 32 || strchr(bad, (char)c) != NULL)
+        {
+            safe[n] = '_';
+        }
+        else
+        {
+            safe[n] = (char)c;
+        }
+        n++;
+    }
+    safe[n] = '\0';
+    if (safe[0] == '\0')
+    {
+        snprintf(safe, sizeof(safe), "openvpn");
+    }
+    snprintf(g_conn_log_path, sizeof(g_conn_log_path),
+             "/data/storage/el2/base/cache/%s.log", safe);
+}
+
 /* ---------------- 内部帮助函数 ---------------- */
 static void emit_status(const char *msg)
 {
@@ -353,6 +398,135 @@ void ovpn_emit_dns(const char *addrs)
     char buf[320];
     snprintf(buf, sizeof(buf), "DNS:%s", addrs);
     emit_status(buf);
+}
+
+/* core（tun.c）IPv6 接口配置上报入口：IFCONFIG6 的 MSG 内容为
+ * "<IPv6 地址>/<前缀长度> <MTU>"，在 OPENTUN 前传给 ArkTS 配置 VpnConfig。 */
+void ovpn_emit_ipv6_config(const char *config)
+{
+    if (!config || config[0] == '\0')
+    {
+        return;
+    }
+    char stored[128];
+    snprintf(stored, sizeof(stored), "%s", config);
+    size_t len = strlen(stored);
+    while (len > 0 && (stored[len - 1] == '\r' || stored[len - 1] == '\n' ||
+                       stored[len - 1] == ' ' || stored[len - 1] == '\t'))
+    {
+        stored[--len] = '\0';
+    }
+    if (stored[0] == '\0')
+    {
+        return;
+    }
+    pthread_mutex_lock(&g_ipv6_config_mutex);
+    snprintf(g_ipv6_config, sizeof(g_ipv6_config), "%s", stored);
+    pthread_mutex_unlock(&g_ipv6_config_mutex);
+
+    char buf[384];
+    snprintf(buf, sizeof(buf), "IFCONFIG6:%s", stored);
+    emit_status(buf);
+}
+
+/* ROUTE6 MSG 形如 "<network>/<prefix> <device>"。android-gw 是绕过 VPN 的伪网关，不进隧道。 */
+void ovpn_add_ipv6_route(const char *route)
+{
+    if (!route || route[0] == '\0')
+    {
+        return;
+    }
+    while (*route == ' ' || *route == '\t')
+    {
+        route++;
+    }
+    char token[OVPN_IPV6_ROUTE_LEN];
+    size_t i = 0;
+    while (route[i] != '\0' && route[i] != ' ' && route[i] != '\t' &&
+           route[i] != '\r' && route[i] != '\n' && i + 1 < sizeof(token))
+    {
+        token[i] = route[i];
+        i++;
+    }
+    token[i] = '\0';
+    const char *device = route + i;
+    while (*device == ' ' || *device == '\t')
+    {
+        device++;
+    }
+    if (strncmp(device, "android-gw", 10) == 0)
+    {
+        return;
+    }
+    if (strchr(token, ':') == NULL || strchr(token, '/') == NULL)
+    {
+        return;
+    }
+
+    pthread_mutex_lock(&g_ipv6_config_mutex);
+    for (int n = 0; n < g_ipv6_route_count; n++)
+    {
+        if (strcmp(g_ipv6_routes[n], token) == 0)
+        {
+            pthread_mutex_unlock(&g_ipv6_config_mutex);
+            return;
+        }
+    }
+    if (g_ipv6_route_count >= OVPN_IPV6_ROUTE_MAX)
+    {
+        pthread_mutex_unlock(&g_ipv6_config_mutex);
+        debug_log("IPv6 route dropped: table full");
+        return;
+    }
+    snprintf(g_ipv6_routes[g_ipv6_route_count], OVPN_IPV6_ROUTE_LEN, "%s", token);
+    g_ipv6_route_count++;
+    pthread_mutex_unlock(&g_ipv6_config_mutex);
+
+    char buf[160];
+    snprintf(buf, sizeof(buf), "ROUTE6:%s", token);
+    emit_status(buf);
+}
+
+int ovpn_get_ipv6_routes(char *routes, size_t routes_size)
+{
+    if (!routes || routes_size == 0)
+    {
+        return -1;
+    }
+    routes[0] = '\0';
+    pthread_mutex_lock(&g_ipv6_config_mutex);
+    size_t used = 0;
+    for (int n = 0; n < g_ipv6_route_count; n++)
+    {
+        size_t len = strlen(g_ipv6_routes[n]);
+        size_t need = len + (used > 0 ? 1 : 0);
+        if (used + need + 1 > routes_size)
+        {
+            break;
+        }
+        if (used > 0)
+        {
+            routes[used++] = ',';
+        }
+        memcpy(routes + used, g_ipv6_routes[n], len);
+        used += len;
+        routes[used] = '\0';
+    }
+    int count = g_ipv6_route_count;
+    pthread_mutex_unlock(&g_ipv6_config_mutex);
+    return count;
+}
+
+int ovpn_get_ipv6_config(char *config, size_t config_size)
+{
+    if (!config || config_size == 0)
+    {
+        return -1;
+    }
+    pthread_mutex_lock(&g_ipv6_config_mutex);
+    snprintf(config, config_size, "%s", g_ipv6_config);
+    pthread_mutex_unlock(&g_ipv6_config_mutex);
+    return config[0] == '\0' ? 0 : 1;
 }
 
 /* OpenVPN 退出时调用此函数记录状态 */
@@ -683,6 +857,9 @@ int ovpn_start(void)
      *
      * signal_reset(&siginfo_static, 0) 无条件清零（signum=0 时不比较当前值）。 */
     signal_reset(&siginfo_static, 0);
+    pthread_mutex_lock(&g_ipv6_config_mutex);
+    clear_ipv6_cache_locked();
+    pthread_mutex_unlock(&g_ipv6_config_mutex);
     debug_log("ovpn_start: signal flag cleared");
 
     /* 清除 OpenVPN 全局凭据缓存（auth_user_pass / auth_token 是 static 全局变量，
@@ -715,11 +892,20 @@ int ovpn_reconnect(void)
         return -1;
     }
 
-    /* 原版 Windows GUI 逻辑（tray.c:OnNotifyTray IDM_RECONNECTMENU）：
-     * 连接中/已连接时发 SIGHUP，OpenVPN 内部重启连接循环（不退出进程） */
-    debug_log("ovpn_reconnect: sending SIGHUP");
-    register_signal(&siginfo_static, SIGHUP, "reconnect_from_bridge");
-    mgmt_client_send_cmd("signal SIGHUP\n");
+    /* 原版 Windows GUI 只通过 management 发 signal SIGHUP。
+     * 不能再同时 register_signal：主循环看到进程内信号后会跳过 event_wait，
+     * 套接字里的 "signal SIGHUP" 读不到。重启后的认证等待会把它当成新的
+     * SIGHUP，management_query_user_pass 失败并 FATAL，认证框提交也接不上。 */
+    pthread_mutex_lock(&g_ipv6_config_mutex);
+    clear_ipv6_cache_locked();
+    pthread_mutex_unlock(&g_ipv6_config_mutex);
+    debug_log("ovpn_reconnect: clearing cached IPv6 config");
+    debug_log("ovpn_reconnect: sending SIGHUP via management");
+    if (mgmt_client_send_cmd("signal SIGHUP\n") != 0)
+    {
+        debug_log("ovpn_reconnect: management send failed, fallback register_signal");
+        register_signal(&siginfo_static, SIGHUP, "reconnect_from_bridge");
+    }
     return 0;
 }
 

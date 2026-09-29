@@ -5,13 +5,13 @@
         "name": "default",
         "type": "HarmonyOS",
         "material": {
-          "certpath": "C:\\Users\\EDY\\.ohos\\config\\default_openvpntest_9NVXqU-D84RRaDQZeybfYq_NRi2sXiUbfyRwHbVoWp8=.cer",
+          "certpath": "C:\\Users\\EDY\\.ohos\\config\\default_ovpnlink_-X2szkZJOGhLqRgaos4fi_Uhe-O496211cB_sbGJF1Y=.cer",
           "keyAlias": "debugKey",
-          "keyPassword": "0000001B970CC9EA8F1F89634584BD536AA9C5FEF13F698293045F7565DDB5AAA5815BD210284CBEA248A0",
-          "profile": "C:\\Users\\EDY\\.ohos\\config\\default_openvpntest_9NVXqU-D84RRaDQZeybfYq_NRi2sXiUbfyRwHbVoWp8=.p7b",
+          "keyPassword": "0000001B34ADB17870608A630D9A8E317D09B72D4DA1E5FD8B47E35833B2BED10195BDA93EA400B994C5A4",
+          "profile": "C:\\Users\\EDY\\.ohos\\config\\default_ovpnlink_-X2szkZJOGhLqRgaos4fi_Uhe-O496211cB_sbGJF1Y=.p7b",
           "signAlg": "SHA256withECDSA",
-          "storeFile": "C:\\Users\\EDY\\.ohos\\config\\default_openvpntest_9NVXqU-D84RRaDQZeybfYq_NRi2sXiUbfyRwHbVoWp8=.p12",
-          "storePassword": "0000001B660E4A3C93081E8252D7044E14737657B458FD2291730F5B2FF3C477D4170227DDA304EC3AE730"
+          "storeFile": "C:\\Users\\EDY\\.ohos\\config\\default_ovpnlink_-X2szkZJOGhLqRgaos4fi_Uhe-O496211cB_sbGJF1Y=.p12",
+          "storePassword": "0000001B5715BC325DD753BDE8458111C71B2EE6B5C5DA4F0E897F3EC442B546B6E16985093353EAA9F76F"
         }
       }
     ],

@@ -2,6 +2,7 @@
   "src": [
     "pages/Index",
     "pages/Settings",
-    "pages/Editor"
+    "pages/Editor",
+    "pages/ImportProfile"
   ]
 }

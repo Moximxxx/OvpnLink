@@ -23,6 +23,8 @@ const UI_LAST_EVENT_PATH: string = '/data/storage/el2/base/cache/vpn_ui_last.jso
 const EXT_LAST_CMD_PATH: string = '/data/storage/el2/base/cache/vpn_ext_last.json';
 let uiEventSeq: number = 0;
 let extCmdSeq: number = 0;
+/** 本进程启动时生成。扩展进程重建后事件序号从 1 重计，界面用它区分新旧会话。 */
+let uiSessionGen: number = Date.now();
 
 function fileLog(msg: string): void {
   try {
@@ -38,6 +40,8 @@ export interface VpnUiMessage {
   type: string;
   payload: string;
   seq: number;
+  /** 发出这条消息的扩展进程会话。进程重启后会变。 */
+  gen: number;
 }
 
 export interface VpnExtMessage {
@@ -58,13 +62,21 @@ function parseUiMessage(raw: string): VpnUiMessage {
     } else {
       seq = parseInt(`${seqObj ?? '0'}`, 10) || 0;
     }
+    const genObj: Object = obj['gen'];
+    let gen: number = 0;
+    if (typeof genObj === 'number') {
+      gen = genObj as number;
+    } else {
+      gen = parseInt(`${genObj ?? '0'}`, 10) || 0;
+    }
     return {
       type: `${obj['type'] ?? ''}`,
       payload: `${obj['payload'] ?? ''}`,
-      seq: seq
+      seq: seq,
+      gen: gen
     };
   } catch (_e) {
-    return { type: '', payload: raw, seq: 0 };
+    return { type: '', payload: raw, seq: 0, gen: 0 };
   }
 }
 
@@ -93,7 +105,7 @@ function parseExtMessage(raw: string): VpnExtMessage {
 export class VpnIpc {
   static publishToUi(type: string, payload: string): void {
     uiEventSeq += 1;
-    const body: VpnUiMessage = { type: type, payload: payload, seq: uiEventSeq };
+    const body: VpnUiMessage = { type: type, payload: payload, seq: uiEventSeq, gen: uiSessionGen };
     const encoded: string = JSON.stringify(body);
     /* 状态类事件落盘，避免日志把 CONNECTED 冲掉；日志/流量只走 commonEvent */
     if (type === 'state' || type === 'status' || type === 'error' || type === 'auth' || type === 'started') {

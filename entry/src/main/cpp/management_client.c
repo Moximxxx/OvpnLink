@@ -33,6 +33,9 @@
 
 static int g_listen_sock = -1;
 static int g_client_sock = -1;
+/* 本进程已经把 tun fd 交给当前 OpenVPN。SIGHUP 时回复 NOACTION，避免
+ * OPEN_BEFORE_CLOSE 关掉正在使用的同一个 fd。进程退出后静态变量归零。 */
+static int g_tun_handed = 0;
 static pthread_t g_server_thread;
 static volatile int g_running = 0;
 
@@ -482,23 +485,56 @@ static void *server_thread_main(void *arg)
                     memcpy(type, type_start, tlen);
                     type[tlen] = '\0';
 
-                    /* PERSIST_TUN_ACTION：OpenVPN TARGET_ANDROID 分支通过 management_query_user_pass 询问，
-                     * 期望 up.password 为 'NOACTION'（保持旧 tun，不发 OPENTUN）或 'OPEN_BEFORE_CLOSE'
-                     * （先开新后关旧，会发 OPENTUN 请求上层发 fd），其它值都 FATAL（manage.c:2412）。
-                     * 鸿蒙侧 VpnServiceManager 按连接管理 VpnConnection 生命周期，但 OpenVPN
-                     * 在 PERSIST_TUN_ACTION 后必须收到 OPENTUN 才有 tun fd —— 因此必须回复
-                     * 'OPEN_BEFORE_CLOSE' 强制 OpenVPN 发起 OPENTUN 请求。 */
+                    /* PERSIST_TUN_ACTION：OpenVPN TARGET_ANDROID 询问如何处理旧 tun。
+                     * 第一次还没有 fd，回复 OPEN_BEFORE_CLOSE，让它发 OPENTUN。
+                     * oldtunfd < 0 时 OpenVPN 会忽略 NOACTION 并仍然 OPENTUN。
+                     * 已经交过 fd 后再 SIGHUP，回复 NOACTION：保留旧 fd，不再 OPENTUN，
+                     * 也不会 close 掉正在使用的描述符。VpnConnection.create 只能成功一次。 */
                     if (strcmp(type, "PERSIST_TUN_ACTION") == 0)
                     {
-                        const char *reply = "needok 'PERSIST_TUN_ACTION' OPEN_BEFORE_CLOSE\n";
-                        mgmt_log("replying to PERSIST_TUN_ACTION: OPEN_BEFORE_CLOSE");
+                        const char *reply = g_tun_handed
+                            ? "needok 'PERSIST_TUN_ACTION' NOACTION\n"
+                            : "needok 'PERSIST_TUN_ACTION' OPEN_BEFORE_CLOSE\n";
+                        mgmt_log("replying to PERSIST_TUN_ACTION: %s",
+                                 g_tun_handed ? "NOACTION" : "OPEN_BEFORE_CLOSE");
                         send(g_client_sock, reply, strlen(reply), 0);
                     }
-                    /* DNSSERVER：OpenVPN TARGET_ANDROID 通过 management 推送服务端 DNS
-                     * （对齐原版 Android 客户端 dns 推送；FR-4.18-10）。
+                    /* IFCONFIG6：OpenVPN TARGET_ANDROID 推送 IPv6 地址、前缀和 MTU。
+                     * 格式：>NEED-OK:Need 'IFCONFIG6' confirmation MSG:<addr>/<prefix> <mtu>
+                     * 必须在 OPENTUN 前上报给 ArkTS，供 VpnConfig.addresses 配置 family=2 地址。 */
+                    else if (strcmp(type, "IFCONFIG6") == 0)
+                    {
+                        const char *msg_part = strstr(line, "MSG:");
+                        if (msg_part)
+                        {
+                            extern void ovpn_emit_ipv6_config(const char *config);
+                            ovpn_emit_ipv6_config(msg_part + 4);
+                        }
+                        char reply[128];
+                        snprintf(reply, sizeof(reply), "needok '%s' ok\n", type);
+                        send(g_client_sock, reply, strlen(reply), 0);
+                    }
+                    /* ROUTE6：OpenVPN TARGET_ANDROID 在 OPENTUN 之前推送 IPv6 路由。
+                     * 格式：>NEED-OK:Need 'ROUTE6' confirmation MSG:<network>/<prefix> <device>
+                     * redirect-gateway ipv6 为 ::/3、2000::/4、3000::/4、fc00::/7。 */
+                    else if (strcmp(type, "ROUTE6") == 0)
+                    {
+                        const char *msg_part = strstr(line, "MSG:");
+                        if (msg_part)
+                        {
+                            extern void ovpn_add_ipv6_route(const char *route);
+                            ovpn_add_ipv6_route(msg_part + 4);
+                        }
+                        char reply[128];
+                        snprintf(reply, sizeof(reply), "needok '%s' ok\n", type);
+                        send(g_client_sock, reply, strlen(reply), 0);
+                    }
+                    /* DNSSERVER/DNS6SERVER：OpenVPN TARGET_ANDROID 通过 management 推送服务端 DNS
+                     * （对齐原版 Android 客户端 DNS 推送；FR-4.18-10）。
                      * 格式：>NEED-OK:Need 'DNSSERVER' confirmation MSG:10.96.0.1
+                     * 或：>NEED-OK:Need 'DNS6SERVER' confirmation MSG:2001:db8::53
                      * 提取 MSG: 后地址 → ovpn_emit_dns → ArkTS VpnConfig.dnsAddresses */
-                    else if (strcmp(type, "DNSSERVER") == 0)
+                    else if (strcmp(type, "DNSSERVER") == 0 || strcmp(type, "DNS6SERVER") == 0)
                     {
                         const char *msg_part = strstr(line, "MSG:");
                         if (msg_part)
@@ -663,6 +699,7 @@ int mgmt_client_send_tun_fd(int fd)
         return -1;
     }
 
+    g_tun_handed = 1;
     mgmt_log("send_tun_fd: fd=%d sent (%zd bytes)", fd, n);
     return 0;
 }

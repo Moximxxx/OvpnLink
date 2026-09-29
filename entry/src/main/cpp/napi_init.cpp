@@ -33,6 +33,7 @@ int ovpn_set_tun_fd(int fd);
 const char *ovpn_version(void);
 void ovpn_set_callbacks(void (*status_cb)(const char *), void (*log_cb)(const char *));
 void ovpn_set_config_path(const char *path);
+void ovpn_set_log_name(const char *name);
 void ovpn_set_auth_callback(void (*auth_cb)(const char *type));  /* 新增：设置认证请求回调 */
 void ovpn_set_tun_callback(void (*tun_cb)(const char *dev));      /* 新增：设置 tun 请求回调 */
 void ovpn_set_protect_fd_callback(void (*fd_cb)(int fd));         /* 新增：设置 protect fd 回调 */
@@ -46,6 +47,8 @@ void ovpn_set_start_options(int proxy_mode, int proxy_sub_type,
                             const char *proxy_username, const char *proxy_password);  /* 连接选项（设置页+代理认证） */
 void ovpn_set_auth_file(const char *path);                      /* 新增：CLI 凭据文件（--auth-user-pass） */
 void ovpn_set_state_callback(void (*cb)(const char *state, const char *detail));  /* 新增：连接状态 */
+int ovpn_get_ipv6_config(char *config, size_t config_size);  /* 当前连接的 IFCONFIG6 配置 */
+int ovpn_get_ipv6_routes(char *routes, size_t routes_size);  /* 逗号分隔的 ROUTE6 列表 */
 }
 
 /* ---------------- 全局状态 ---------------- */
@@ -150,7 +153,7 @@ static void CallJsAuth(napi_env env, napi_value js_callback, void* context, void
     delete call_data;
 }
 
-static void OnAuthRequest(const char *type)
+static void OnAuthRequestNative(const char *type)
 {
     fprintf(stderr, "[OnAuthRequest] type=%s, tsfn=%p\n", type ? type : "NULL", g_tsfn_auth);
 
@@ -181,7 +184,7 @@ static void CallJsTun(napi_env env, napi_value js_callback, void* context, void*
     delete call_data;
 }
 
-static void OnTunRequest(const char *dev)
+static void OnTunRequestNative(const char *dev)
 {
     fprintf(stderr, "[OnTunRequest] dev=%s, tsfn=%p\n", dev ? dev : "NULL", g_tsfn_tun);
 
@@ -213,7 +216,7 @@ static void CallJsProtect(napi_env env, napi_value js_callback, void* context, v
     delete call_data;
 }
 
-static void OnProtectFd(int fd)
+static void OnProtectFdNative(int fd)
 {
     fprintf(stderr, "[OnProtectFd] fd=%d, tsfn=%p\n", fd, g_tsfn_protect);
 
@@ -243,7 +246,7 @@ static void CallJsBytes(napi_env env, napi_value js_callback, void* context, voi
     delete call_data;
 }
 
-static void OnByteCount(long long bytes_in, long long bytes_out)
+static void OnByteCountNative(long long bytes_in, long long bytes_out)
 {
     if (g_tsfn_bytes != nullptr) {
         CallData* data = new CallData();
@@ -361,6 +364,24 @@ static napi_value Start(napi_env env, napi_callback_info info)
 
             ovpn_set_config_path(config_path);
         }
+    }
+
+    /* 配置名决定连接日志文件 cache/<配置名>.log，与界面「显示日志」使用同一规则。 */
+    {
+        const char *name_key = "\"name\":\"";
+        char *name_at = strstr(buf, name_key);
+        char log_name[256] = {0};
+        if (name_at)
+        {
+            name_at += strlen(name_key);
+            char *name_end = strchr(name_at, '\"');
+            if (name_end && (name_end - name_at) < (int)sizeof(log_name))
+            {
+                strncpy(log_name, name_at, name_end - name_at);
+                log_name[name_end - name_at] = '\0';
+            }
+        }
+        ovpn_set_log_name(log_name);
     }
 
     /* 解析设置页传入的连接选项（对齐原版 GUI：代理/日志/管理端口）。
@@ -518,6 +539,24 @@ static napi_value SetTunFd(napi_env env, napi_callback_info info)
     return result;
 }
 
+static napi_value GetIpv6Config(napi_env env, napi_callback_info info)
+{
+    char config[128] = {0};
+    ovpn_get_ipv6_config(config, sizeof(config));
+    napi_value result;
+    napi_create_string_utf8(env, config, NAPI_AUTO_LENGTH, &result);
+    return result;
+}
+
+static napi_value GetIpv6Routes(napi_env env, napi_callback_info info)
+{
+    char routes[4096] = {0};
+    ovpn_get_ipv6_routes(routes, sizeof(routes));
+    napi_value result;
+    napi_create_string_utf8(env, routes, NAPI_AUTO_LENGTH, &result);
+    return result;
+}
+
 static napi_value SetCredentials(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
@@ -646,7 +685,7 @@ static napi_value OnAuthRequest(napi_env env, napi_callback_info info)
     );
 
     // 注册 C 层回调
-    ovpn_set_auth_callback(OnAuthRequest);
+    ovpn_set_auth_callback(OnAuthRequestNative);
 
     napi_value result;
     napi_get_undefined(env, &result);
@@ -683,7 +722,7 @@ static napi_value OnTunRequest(napi_env env, napi_callback_info info)
     );
 
     // 注册 C 层回调
-    ovpn_set_tun_callback(::OnTunRequest);
+    ovpn_set_tun_callback(OnTunRequestNative);
 
     napi_value result;
     napi_get_undefined(env, &result);
@@ -720,7 +759,7 @@ static napi_value OnProtectFd(napi_env env, napi_callback_info info)
     );
 
     // 注册 C 层回调
-    ovpn_set_protect_fd_callback(::OnProtectFd);
+    ovpn_set_protect_fd_callback(OnProtectFdNative);
 
     napi_value result;
     napi_get_undefined(env, &result);
@@ -757,7 +796,7 @@ static napi_value OnByteCount(napi_env env, napi_callback_info info)
     );
 
     // 注册 C 层回调
-    ovpn_set_bytecount_callback(::OnByteCount);
+    ovpn_set_bytecount_callback(OnByteCountNative);
 
     napi_value result;
     napi_get_undefined(env, &result);
@@ -817,6 +856,8 @@ static napi_value Init(napi_env env, napi_value exports)
         {"reconnect", nullptr, Reconnect, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"isRunning", nullptr, IsRunning, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setTunFd", nullptr, SetTunFd, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getIpv6Config", nullptr, GetIpv6Config, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getIpv6Routes", nullptr, GetIpv6Routes, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setCredentials", nullptr, SetCredentials, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getVersion", nullptr, GetVersion, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"onStatus", nullptr, OnStatus, nullptr, nullptr, nullptr, napi_default, nullptr},

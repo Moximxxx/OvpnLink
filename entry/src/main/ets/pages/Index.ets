@@ -7,7 +7,7 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { vpnExtension } from '@kit.NetworkKit';
 import { common, Want } from '@kit.AbilityKit';
-import { window, router, promptAction } from '@kit.ArkUI';
+import { window, promptAction } from '@kit.ArkUI';
 import { emitter, commonEventManager } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
 import fs from '@ohos.file.fs';
@@ -16,7 +16,9 @@ import { picker } from '@kit.CoreFileKit';
 import { VpnServiceManager } from '../common/VpnServiceManager';
 import { VpnIpc, VpnUiMessage } from '../common/VpnIpc';
 import { VpnNotification, NotifyState } from '../notification/VpnNotification';
-import { VpnTray, TrayCommand } from '../tray/VpnTray';
+import { VpnTray, TrayCommand, TrayLinkState } from '../tray/VpnTray';
+import { AppWindows, EXIT_CONFIRM_EVENT, PROFILE_IMPORTED_EVENT, SETTINGS_SAVED_EVENT } from '../common/AppWindows';
+import { connectionLogPath } from '../common/ProfileLog';
 import {
   SettingsStore,
   VpnSettings,
@@ -63,22 +65,25 @@ struct Index {
   @State logLines: LogLine[] = [];
   @State bytesIn: number = 0;
   @State bytesOut: number = 0;
-  @State isConnected: boolean = false;
-  @State isConnecting: boolean = false;
+  @State @Watch('syncVpnActive') isConnected: boolean = false;
+  @State @Watch('syncVpnActive') isConnecting: boolean = false;
 
   // 对话框
   @State showNoConfigDialog: boolean = false;
   @State showAuthDialog: boolean = false;
+  @State showExitDialog: boolean = false;
   @State authUsername: string = '';
   @State authPassword: string = '';
   @State savePassword: boolean = false;
 
   /* C 层 OpenVPN 是否在运行（定时查询，用于按钮权威状态） */
-  @State coreRunning: boolean = false;
-  /* 配置选择列表展开状态 */
-  @State showConfigPicker: boolean = false;
+  @State @Watch('syncVpnActive') coreRunning: boolean = false;
   /* 会话内缓存凭据（与原版 GUI 行为一致：自动重试时静默重新提交） */
   private cachedUsername: string = '';
+  /** 每次真正发起新连接时加一。旧连接的延迟停止看到代际变了就不再拆扩展进程。 */
+  private sessionEpoch: number = 0;
+  /** 同一次认证请求会从 auth 和 AUTH_REQUEST 各到一次，短时间内只处理一次。 */
+  private lastAuthPromptMs: number = 0;
   private cachedPassword: string = '';
 
   private readonly versionText: string = 'OvpnLink 1.0.0/2.7.6';
@@ -106,6 +111,7 @@ struct Index {
   /* 扩展进程 → UI 的状态订阅 */
   private uiSubscriber: commonEventManager.CommonEventSubscriber | null = null;
   private lastUiSeq: number = 0;
+  private lastUiGen: number = 0;
   private uiPollTimer: number = -1;
 
   aboutToAppear(): void {
@@ -134,10 +140,22 @@ struct Index {
 
       /* CLI 命令热更新监听：应用已在运行时，EntryAbility.onNewWant 收到
        * aa start 命令 → emitter 通知本页执行（原版 WM_COPYDATA 等价） */
+      emitter.on({ eventId: SETTINGS_SAVED_EVENT }, () => {
+        this.reloadSettings();
+      });
+      emitter.on({ eventId: PROFILE_IMPORTED_EVENT }, () => {
+        this.onProfileImported();
+      });
+
       emitter.on({ eventId: CLI_COMMAND_EVENT }, () => {
         hilog.info(DOMAIN, TAG, 'CLI command event received');
         this.processCliCommand();
       });
+      emitter.on({ eventId: EXIT_CONFIRM_EVENT }, () => {
+        hilog.info(DOMAIN, TAG, 'exit confirm requested by prepare-to-terminate');
+        this.requestExit();
+      });
+      this.syncVpnActive();
     } catch (err) {
       hilog.error(DOMAIN, TAG, `aboutToAppear error: ${JSON.stringify(err)}`);
       this.showNoConfigDialog = true;
@@ -213,6 +231,24 @@ struct Index {
       this.processCliCommand();
     } catch (err) {
       hilog.error(DOMAIN, TAG, `initSettingsAndScan error: ${JSON.stringify(err)}`);
+    }
+  }
+
+  /** 设置窗口确定后刷新内存中的设置。配置目录或扩展名变了才重新扫描。 */
+  private async reloadSettings(): Promise<void> {
+    try {
+      const prevDir: string = this.configDir;
+      const prevExt: string = this.appSettings.configExt;
+      this.appSettings = await SettingsStore.getInstance().get();
+      if (this.appSettings.configDir.length > 0) {
+        this.configDir = this.appSettings.configDir;
+      }
+      hilog.info(DOMAIN, TAG, 'settings reloaded');
+      if (this.configDir !== prevDir || this.appSettings.configExt !== prevExt) {
+        this.scanConfigDirectory();
+      }
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'reloadSettings: %{public}s', JSON.stringify(err));
     }
   }
 
@@ -480,8 +516,6 @@ struct Index {
       return;
     }
     if (this.selectedConfigIndex === index && (this.isConnected || this.isConnecting)) {
-      /* 点击的是当前配置且正在连接，只收起选择列表，不打断连接 */
-      this.showConfigPicker = false;
       return;
     }
     /* 切换前停止旧连接 */
@@ -494,13 +528,33 @@ struct Index {
       this.cachedUsername = '';
       this.cachedPassword = '';
     }
+    this.assignConfig(index);
+  }
+
+  /** 先等旧会话停完，再改选中项。托盘换配置连接走这里，避免延迟停止拆掉新进程。 */
+  private async switchToConfig(index: number): Promise<void> {
+    if (index < 0 || index >= this.allConfigs.length) {
+      return;
+    }
+    if (this.isConnected || this.isConnecting || this.coreRunning) {
+      hilog.info(DOMAIN, TAG, 'switchToConfig: stopping previous connection');
+      await this.stopVpnSession();
+      this.isConnected = false;
+      this.isConnecting = false;
+      this.statusText = '已断开';
+      this.cachedUsername = '';
+      this.cachedPassword = '';
+    }
+    this.assignConfig(index);
+  }
+
+  private assignConfig(index: number): void {
     this.selectedConfigIndex = index;
     this.configName = this.allConfigs[index];
     const ext: string = (this.appSettings.configExt && this.appSettings.configExt.length > 0)
       ? this.appSettings.configExt.toLowerCase() : 'ovpn';
     const suffix: string = ext.startsWith('.') ? ext : `.${ext}`;
     this.configFilePath = `${this.configDir}/${this.allConfigs[index]}${suffix}`;
-    this.showConfigPicker = false;
     hilog.info(DOMAIN, TAG, `Selected config: ${this.configName}`);
   }
 
@@ -512,6 +566,7 @@ struct Index {
   }
 
   private async startConnectionAsync(): Promise<void> {
+    this.sessionEpoch++;
     try {
       hilog.info(DOMAIN, TAG, `Starting OpenVPN for config: ${this.configName}`);
       hilog.info(DOMAIN, TAG, `Config file path: ${this.configFilePath}`);
@@ -580,6 +635,7 @@ struct Index {
   }
 
   private async stopVpnSession(): Promise<void> {
+    const epoch: number = this.sessionEpoch;
     VpnIpc.publishToExt('stop');
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -590,12 +646,18 @@ struct Index {
       };
       /* 给扩展一点时间 stop 核心并 destroy tun，再停扩展进程 */
       await this.sleep(500);
+      if (epoch !== this.sessionEpoch) {
+        appFileLog('stopVpnExtensionAbility skipped, newer session started');
+        return;
+      }
       await vpnExtension.stopVpnExtensionAbility(want);
       appFileLog('stopVpnExtensionAbility resolved');
     } catch (err) {
       appFileLog(`stopVpnExtensionAbility: ${JSON.stringify(err)}`);
     }
-    this.coreRunning = false;
+    if (epoch === this.sessionEpoch) {
+      this.coreRunning = false;
+    }
   }
 
   private sleep(ms: number): Promise<void> {
@@ -675,12 +737,20 @@ struct Index {
 
   private drainUiFile(): void {
     const msg: VpnUiMessage | null = VpnIpc.readLastUiEvent();
-    if (msg !== null && msg.seq > this.lastUiSeq) {
+    if (msg !== null) {
       this.onVpnUiMessage(msg);
     }
   }
 
   private onVpnUiMessage(msg: VpnUiMessage): void {
+    /* 扩展进程每次重建都会把序号从 1 重计。比已记录会话更新的 gen 才清掉旧序号，
+     * 否则重连后的 THREAD_STARTED / CONNECTED 会被当成重复事件丢掉，界面停在连接中。 */
+    if (msg.gen > this.lastUiGen) {
+      this.lastUiGen = msg.gen;
+      this.lastUiSeq = 0;
+    } else if (msg.gen > 0 && msg.gen < this.lastUiGen) {
+      return;
+    }
     if (msg.seq > 0 && msg.seq <= this.lastUiSeq) {
       return;
     }
@@ -718,6 +788,10 @@ struct Index {
 
   private onExtStatus(msg: string): void {
     hilog.info(DOMAIN, TAG, `Status: ${msg}`);
+    /* 重新连接的 SIGHUP 会再次要密码。auth 消息若被较晚的状态盖掉，这里仍能弹出认证框。 */
+    if (msg === 'AUTH_REQUEST') {
+      this.onExtAuth(msg);
+    }
     if (msg.includes('EXITED')) {
       this.isConnected = false;
       this.isConnecting = false;
@@ -744,32 +818,50 @@ struct Index {
   }
 
   private onExtAuth(_info: string): void {
+    const nowMs: number = Date.now();
+    if (this.showAuthDialog) {
+      return;
+    }
+    /* auth 与 AUTH_REQUEST 会各到一次。对话框还开着时忽略；已经提交过的凭据要再送一次，
+     * 否则重连后的第二次询问会停在管理接口上。 */
+    if (nowMs - this.lastAuthPromptMs < 1500) {
+      if (this.cachedUsername !== '') {
+        hilog.info(DOMAIN, TAG, 'Auth request within debounce, resend cached credentials');
+        VpnIpc.publishToExt('sendAuth', '', this.cachedUsername, this.cachedPassword);
+      }
+      return;
+    }
+    this.lastAuthPromptMs = nowMs;
     hilog.info(DOMAIN, TAG, 'Auth request received');
     if (this.cachedUsername !== '') {
       hilog.info(DOMAIN, TAG, 'Using cached credentials');
       VpnIpc.publishToExt('sendAuth', '', this.cachedUsername, this.cachedPassword);
       this.authUsername = this.cachedUsername;
       this.authPassword = this.cachedPassword;
-    } else {
-      const store = SettingsStore.getInstance();
-      store.getCredentials(this.configName).then((cred: SavedCredentials) => {
-        if (cred.username !== '' && cred.password !== '') {
-          hilog.info(DOMAIN, TAG, 'Using saved credentials (auto auth)');
-          appFileLog(`auto auth with saved credentials for ${this.configName}`);
-          VpnIpc.publishToExt('sendAuth', '', cred.username, cred.password);
-          this.cachedUsername = cred.username;
-          this.cachedPassword = cred.password;
-          this.authUsername = cred.username;
-          this.authPassword = cred.password;
-          this.showAuthDialog = false;
-        } else {
-          this.showAuthDialog = true;
-        }
-      }).catch((e: Error) => {
-        hilog.error(DOMAIN, TAG, `getCredentials error: ${JSON.stringify(e)}`);
-        this.showAuthDialog = true;
-      });
+      return;
     }
+    const store = SettingsStore.getInstance();
+    store.getCredentials(this.configName).then((cred: SavedCredentials) => {
+      if (cred.username !== '' && cred.password !== '') {
+        hilog.info(DOMAIN, TAG, 'Using saved credentials (auto auth)');
+        appFileLog(`auto auth with saved credentials for ${this.configName}`);
+        VpnIpc.publishToExt('sendAuth', '', cred.username, cred.password);
+        this.cachedUsername = cred.username;
+        this.cachedPassword = cred.password;
+        this.authUsername = cred.username;
+        this.authPassword = cred.password;
+        this.showAuthDialog = false;
+      } else {
+        this.authUsername = '';
+        this.authPassword = '';
+        this.showAuthDialog = true;
+        this.showMainWindow();
+      }
+    }).catch((e: Error) => {
+      hilog.error(DOMAIN, TAG, `getCredentials error: ${JSON.stringify(e)}`);
+      this.showAuthDialog = true;
+      this.showMainWindow();
+    });
   }
 
   private onExtState(data: string): void {
@@ -889,13 +981,59 @@ struct Index {
     return 'disconnected';
   }
 
+  private trayLinkState(): TrayLinkState {
+    if (this.isConnected) {
+      return 'connected';
+    }
+    if (this.isConnecting) {
+      return 'connecting';
+    }
+    return 'idle';
+  }
+
   private refreshTray(): void {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const tip: string = this.configName.length > 0 ? `${this.statusText} ${this.configName}` : this.statusText;
-      VpnTray.sync(context, this.allConfigs, tip, this.trayIconName());
+      const link: TrayLinkState = this.trayLinkState();
+      const activeName: string = link === 'idle' ? '' : this.configName;
+      VpnTray.sync(context, this.allConfigs, tip, this.trayIconName(), activeName, link);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'refreshTray skipped: %{public}s', JSON.stringify(e));
+    }
+  }
+
+  /** 用文本打开该配置的连接日志。还没有日志文件时只提示。 */
+  private async openProfileLog(name: string): Promise<void> {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const path: string = connectionLogPath(name);
+      let size: number = 0;
+      try {
+        size = fs.statSync(path).size;
+      } catch (missing) {
+        size = 0;
+      }
+      if (size <= 0) {
+        promptAction.showToast({ message: '尚无日志', duration: 2000 });
+        return;
+      }
+      await AppWindows.openConfigAsText(context, path);
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'open log: %{public}s', JSON.stringify(e));
+      promptAction.showToast({ message: '无法打开日志', duration: 2000 });
+    }
+  }
+
+  private onProfileImported(): void {
+    this.scanConfigDirectory();
+    const imported: string = AppStorage.get<string>('importedConfigName') ?? '';
+    if (imported.length === 0) {
+      return;
+    }
+    const idx: number = this.allConfigs.indexOf(imported);
+    if (idx >= 0 && idx !== this.selectedConfigIndex) {
+      this.selectConfig(idx);
     }
   }
 
@@ -906,11 +1044,12 @@ struct Index {
     return `${this.configDir}/${name}${suffix}`;
   }
 
-  /** 从最小化恢复主窗口。托盘左键、显示状态、显示日志都走这里。 */
+  /** 从隐藏/最小化恢复主窗口。托盘左键、显示状态走这里。 */
   private async showMainWindow(): Promise<void> {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const win: window.Window = await window.getLastWindow(context);
+      const main: window.Window | null = AppWindows.mainWindow();
+      const win: window.Window = main !== null ? main : await window.getLastWindow(context);
       await win.showWindow();
       await win.recover();
     } catch (e) {
@@ -918,10 +1057,38 @@ struct Index {
     }
   }
 
+  /** 托盘点另一份配置的「连接」：先停掉当前会话，再启动新配置。同一份且已连接则不动。 */
+  private connectFromTray(idx: number): void {
+    const switching: boolean = this.selectedConfigIndex !== idx;
+    const ready: Promise<void> = switching ? this.switchToConfig(idx) : Promise.resolve();
+    ready.then(() => {
+      if (!this.isConnected && !this.isConnecting) {
+        this.startConnection();
+      }
+    }).catch((e: Object) => {
+      hilog.error(DOMAIN, TAG, 'connectFromTray: %{public}s', JSON.stringify(e));
+    });
+  }
+
+  /** 托盘点另一份配置的「重新连接」同样先停旧会话。同一份配置仍走 SIGHUP。 */
+  private reconnectFromTray(idx: number): void {
+    const switching: boolean = this.selectedConfigIndex !== idx;
+    const ready: Promise<void> = switching ? this.switchToConfig(idx) : Promise.resolve();
+    ready.then(() => {
+      this.onReconnect();
+    }).catch((e: Object) => {
+      hilog.error(DOMAIN, TAG, 'reconnectFromTray: %{public}s', JSON.stringify(e));
+    });
+  }
+
   private onTrayCommand(cmd: TrayCommand): void {
     hilog.info(DOMAIN, TAG, 'tray command: %{public}s %{public}s', cmd.action, cmd.configName);
-    if (cmd.action === 'show' || cmd.action === 'status' || cmd.action === 'log') {
+    if (cmd.action === 'show' || cmd.action === 'status') {
       this.showMainWindow();
+      return;
+    }
+    if (cmd.action === 'log') {
+      this.openProfileLog(cmd.configName);
       return;
     }
     if (cmd.action === 'import') {
@@ -930,25 +1097,30 @@ struct Index {
       });
       return;
     }
+    if (cmd.action === 'import-as' || cmd.action === 'import-url') {
+      const kind: string = cmd.action === 'import-as' ? 'as' : 'url';
+      AppWindows.showImport(kind).catch((e: Object) => {
+        hilog.error(DOMAIN, TAG, 'show import: %{public}s', JSON.stringify(e));
+        promptAction.showToast({ message: '无法打开导入窗口', duration: 2000 });
+      });
+      return;
+    }
     if (cmd.action === 'settings') {
-      this.showMainWindow().then(() => {
-        this.getUIContext().getRouter().pushUrl({ url: 'pages/Settings' });
+      AppWindows.showSettings().catch((e: Object) => {
+        hilog.error(DOMAIN, TAG, 'show settings: %{public}s', JSON.stringify(e));
+        promptAction.showToast({ message: '无法打开设置窗口', duration: 2000 });
       });
       return;
     }
     if (cmd.action === 'exit') {
-      this.stopVpnSession().then(() => {
-        const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-        context.terminateSelf();
-      });
+      this.requestExit();
       return;
     }
     if (cmd.action === 'edit') {
-      this.showMainWindow().then(() => {
-        router.pushUrl({
-          url: 'pages/Editor',
-          params: { path: this.pathOf(cmd.configName), name: cmd.configName }
-        });
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      AppWindows.openConfigAsText(context, this.pathOf(cmd.configName)).catch((e: Object) => {
+        hilog.error(DOMAIN, TAG, 'open config as text: %{public}s', JSON.stringify(e));
+        promptAction.showToast({ message: `无法用文本打开 ${cmd.configName}`, duration: 2500 });
       });
       return;
     }
@@ -974,21 +1146,42 @@ struct Index {
     }
     if (cmd.action === 'connect') {
       this.showMainWindow();
-      if (this.selectedConfigIndex !== idx) {
-        this.selectConfig(idx);
-      }
-      if (!this.isConnected && !this.isConnecting) {
-        this.startConnection();
-      }
+      this.connectFromTray(idx);
       return;
     }
     if (cmd.action === 'reconnect') {
       this.showMainWindow();
-      if (this.selectedConfigIndex !== idx) {
-        this.selectConfig(idx);
-      }
-      this.onReconnect();
+      this.reconnectFromTray(idx);
     }
+  }
+
+  /** 把连接状态交给 Ability。窗口关闭和托盘退出在 onPrepareToTerminate 里读它。 */
+  private syncVpnActive(): void {
+    const active: boolean = this.isConnected || this.isConnecting || this.coreRunning;
+    AppStorage.setOrCreate('vpnActive', active);
+  }
+
+  /** 有活动连接时先确认。没有连接则直接退出。 */
+  private requestExit(): void {
+    if (this.isConnected || this.isConnecting || this.coreRunning) {
+      this.showExitDialog = true;
+      this.showMainWindow();
+      return;
+    }
+    this.performExit();
+  }
+
+  private confirmExit(): void {
+    this.showExitDialog = false;
+    this.performExit();
+  }
+
+  private performExit(): void {
+    this.stopVpnSession().then(() => {
+      AppStorage.setOrCreate('exitConfirmed', true);
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      context.terminateSelf();
+    });
   }
 
   /* 隐藏窗口到后台（等效原版 OpenVPN GUI 的 Hide：最小化窗口，进程常驻，
@@ -996,7 +1189,8 @@ struct Index {
   private async hideWindow(): Promise<void> {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const win: window.Window = await window.getLastWindow(context);
+      const main: window.Window | null = AppWindows.mainWindow();
+      const win: window.Window = main !== null ? main : await window.getLastWindow(context);
       await win.minimize();
       hilog.info(DOMAIN, TAG, 'window minimized (hidden to background)');
     } catch (e) {
@@ -1035,6 +1229,10 @@ struct Index {
     try {
       if (this.isConnected || this.isConnecting) {
         hilog.info(DOMAIN, TAG, 'Reconnect: SIGHUP via extension');
+        /* 未勾选保存密码时，这次重连要重新输入。清掉会话缓存，避免静默沿用上一次。 */
+        this.cachedUsername = '';
+        this.cachedPassword = '';
+        this.lastAuthPromptMs = 0;
         VpnIpc.publishToExt('reconnect');
         this.isConnecting = true;
         this.isConnected = false;
@@ -1160,6 +1358,86 @@ struct Index {
     .width(500)
     .backgroundColor('#f0f0f0')
     .border({ width: 1, color: '#808080' })
+  }
+
+  // ========== 退出确认（有活动连接时） ==========
+  @Builder
+  ExitDialog() {
+    Column() {
+      Row() {
+        Image($r('app.media.openvpn'))
+          .width(16)
+          .height(16)
+          .margin({ right: 8 })
+
+        Text('Exit OpenVPN')
+          .fontSize(12)
+          .fontColor('#000000')
+          .fontWeight(FontWeight.Medium)
+          .layoutWeight(1)
+
+        Text('×')
+          .width(28)
+          .height(28)
+          .fontSize(18)
+          .fontColor('#000000')
+          .textAlign(TextAlign.Center)
+          .onClick(() => {
+            this.showExitDialog = false;
+          })
+      }
+      .width('100%')
+      .height(36)
+      .padding({ left: 12, right: 4 })
+      .backgroundColor('#f0f0f0')
+      .border({ width: { bottom: 1 }, color: '#d0d0d0' })
+
+      Column({ space: 16 }) {
+        Text('当前还有活动的连接，您若退出 OpenVPN GUI 该连接将被中断。')
+          .fontSize(13)
+          .fontColor('#000000')
+          .width('100%')
+          .lineHeight(20)
+
+        Text('您确定要退出吗？')
+          .fontSize(13)
+          .fontColor('#000000')
+          .width('100%')
+      }
+      .width('100%')
+      .padding({ left: 24, right: 24, top: 22, bottom: 8 })
+      .alignItems(HorizontalAlign.Start)
+
+      Row({ space: 12 }) {
+        Button('是(Y)')
+          .width(88)
+          .height(28)
+          .fontSize(13)
+          .fontColor('#000000')
+          .backgroundColor('#e1e1e1')
+          .border({ width: 1, color: '#0078d4' })
+          .onClick(() => {
+            this.confirmExit();
+          })
+
+        Button('否(N)')
+          .width(88)
+          .height(28)
+          .fontSize(13)
+          .fontColor('#000000')
+          .backgroundColor('#e1e1e1')
+          .onClick(() => {
+            this.showExitDialog = false;
+          })
+      }
+      .width('100%')
+      .padding({ left: 24, right: 16, top: 8, bottom: 16 })
+      .justifyContent(FlexAlign.End)
+    }
+    .width(460)
+    .backgroundColor('#f0f0f0')
+    .border({ width: 1, color: '#808080' })
+    .shadow({ radius: 8, color: '#40000000', offsetX: 0, offsetY: 4 })
   }
 
   // ========== 认证对话框 ==========
@@ -1315,26 +1593,10 @@ struct Index {
   }
 
   // ========== 连接窗口 ==========
-  /** 顶栏小按键（compact：自适应宽度、小字号，保证文字完整显示不被截断） */
-  @Builder
-  TopButton(label: string, action: () => void) {
-    Button(label)
-      .height(24)
-      .fontSize(11)
-      .fontColor('#000000')
-      .backgroundColor('#e0e0e0')
-      .padding({ left: 8, right: 8 })
-      .margin({ left: 4 })
-      .onClick(() => {
-        action();
-      })
-  }
-
   @Builder
   ConnectionWindow() {
     Column() {
-      // 配置选择行（原版托盘菜单列出全部配置供选择）
-      // 布局：配置名占满剩余宽度 + 右侧一排小按键（compact，不截断文字）
+      // 配置名。切换、编辑、导入、设置都在托盘菜单里。
       Row() {
         Text('配置文件:')
           .fontSize(12)
@@ -1348,71 +1610,11 @@ struct Index {
           .layoutWeight(1)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-        if (this.allConfigs.length > 1) {
-          this.TopButton('切换', () => {
-            this.showConfigPicker = !this.showConfigPicker;
-          })
-        }
-
-        if (this.configName !== '') {
-          this.TopButton('编辑', () => {
-            router.pushUrl({
-              url: 'pages/Editor',
-              params: { path: this.configFilePath, name: this.configName }
-            });
-          })
-        }
-
-        this.TopButton('导入', () => {
-          this.importConfig();
-        })
-
-        this.TopButton('设置', () => {
-          this.getUIContext().getRouter().pushUrl({ url: 'pages/Settings' });
-        })
       }
       .width('100%')
       .padding({ left: 10, right: 10, top: 8, bottom: 8 })
       .backgroundColor('#ffffff')
       .border({ width: { bottom: 1 }, color: '#d0d7de' })
-
-      // 配置选择下拉列表（等效原版托盘菜单；Scroll 保证配置多时可滚动，避免显示不全）
-      if (this.showConfigPicker) {
-        Scroll() {
-          Column() {
-            ForEach(this.allConfigs, (name: string, index: number) => {
-              Row() {
-                Text(name)
-                  .fontSize(12)
-                  .fontColor(index === this.selectedConfigIndex ? '#ffffff' : '#000000')
-                  .layoutWeight(1)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-                if (index === this.selectedConfigIndex) {
-                  Text('✓')
-                    .fontSize(12)
-                    .fontColor('#ffffff')
-                }
-              }
-              .width('100%')
-              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-              .backgroundColor(index === this.selectedConfigIndex ? '#0969da' : '#ffffff')
-              .onClick(() => {
-                this.selectConfig(index);
-                this.showConfigPicker = false;
-              })
-            }, (name: string, index: number) => `${index}-${name}`)
-          }
-          .width('100%')
-        }
-        .width('100%')
-        .height(Math.min(this.allConfigs.length * 34 + 6, 280))
-        .scrollBar(BarState.Auto)
-        .backgroundColor('#ffffff')
-        .border({ width: { bottom: 1 }, color: '#d0d7de' })
-      }
 
       Text(`当前状态: ${this.statusText}`)
         .width('100%')
@@ -1511,6 +1713,16 @@ struct Index {
       if (this.showAuthDialog) {
         Column() {
           this.AuthDialog()
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#00000060')
+        .justifyContent(FlexAlign.Center)
+      }
+
+      if (this.showExitDialog) {
+        Column() {
+          this.ExitDialog()
         }
         .width('100%')
         .height('100%')

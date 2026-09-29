@@ -52,7 +52,7 @@ export class VpnNotification {
       case NotifyState.CONNECTING:
         return `正在连接 ${configName}...`;
       case NotifyState.DISCONNECTING:
-        return '正在断开...';
+        return '已断开';
       default:
         return 'OvpnLink 未连接';
     }
@@ -60,12 +60,15 @@ export class VpnNotification {
 
   /** 状态 → 通知正文。连接成功时带上配置名和隧道地址。 */
   private bodyFor(state: NotifyState, configName: string, detail: string): string {
+    const name: string = configName.length > 0 ? configName : 'VPN';
     if (state === NotifyState.CONNECTED) {
-      const name: string = configName.length > 0 ? configName : 'VPN';
       if (detail.length > 0) {
         return `${name} 已连接，${detail}`;
       }
       return `${name} 已连接`;
+    }
+    if (state === NotifyState.DISCONNECTING) {
+      return `${name} 已断开`;
     }
     return '点击打开 OpenVPN 管理界面';
   }
@@ -120,9 +123,15 @@ export class VpnNotification {
   }
 
   /** 创建带 CLI 命令参数的 WantAgent（通知按钮 → 复用 CLI 路由执行） */
-  private async makeActionAgent(action: string): Promise<WantAgent | null> {
+  private async makeActionAgent(action: string, profile: string): Promise<WantAgent | null> {
     if (!this.context) {
       return null;
+    }
+    let requestCode: number = 2;
+    if (action === 'disconnect') {
+      requestCode = 1;
+    } else if (action === 'reconnect') {
+      requestCode = 3;
     }
     try {
       const info: wantAgent.WantAgentInfo = {
@@ -130,11 +139,11 @@ export class VpnNotification {
           {
             bundleName: this.context.abilityInfo.bundleName,
             abilityName: this.context.abilityInfo.name,
-            parameters: { action: action, headless: '1' }
+            parameters: { action: action, profile: profile, headless: '1' }
           }
         ],
         actionType: wantAgent.OperationType.START_ABILITY,
-        requestCode: action === 'disconnect' ? 1 : 2,
+        requestCode: requestCode,
         actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
       };
       return await wantAgent.getWantAgent(info);
@@ -144,19 +153,25 @@ export class VpnNotification {
     }
   }
 
-  /** 打开 / 断开 / 连接按钮。单个 WantAgent 失败不影响其余按钮。 */
-  private async collectButtons(state: NotifyState, openAgent: WantAgent | null): Promise<notificationManager.NotificationActionButton[]> {
+  /** 打开 / 断开 / 重新连接。断开后的第二个按钮重新连上当前配置。 */
+  private async collectButtons(state: NotifyState, configName: string,
+    openAgent: WantAgent | null): Promise<notificationManager.NotificationActionButton[]> {
     const buttons: notificationManager.NotificationActionButton[] = [];
     if (openAgent) {
       buttons.push({ title: '打开', wantAgent: openAgent });
     }
-    if (state === NotifyState.CONNECTED || state === NotifyState.DISCONNECTING) {
-      const agent: WantAgent | null = await this.makeActionAgent('disconnect');
+    if (state === NotifyState.CONNECTED) {
+      const agent: WantAgent | null = await this.makeActionAgent('disconnect', configName);
       if (agent) {
         buttons.push({ title: '断开', wantAgent: agent });
       }
+    } else if (state === NotifyState.DISCONNECTING || state === NotifyState.DISCONNECTED) {
+      const agent: WantAgent | null = await this.makeActionAgent('reconnect', configName);
+      if (agent) {
+        buttons.push({ title: '重新连接', wantAgent: agent });
+      }
     } else {
-      const agent: WantAgent | null = await this.makeActionAgent('connect');
+      const agent: WantAgent | null = await this.makeActionAgent('connect', configName);
       if (agent) {
         buttons.push({ title: '连接', wantAgent: agent });
       }
@@ -201,15 +216,15 @@ export class VpnNotification {
     try {
       await this.ensureEnabled(context);
       await this.ensureSlot();
-      if (state === NotifyState.CONNECTED) {
+      if (state === NotifyState.CONNECTED || state === NotifyState.DISCONNECTING) {
         try {
           await notificationManager.cancel(this.notificationId);
         } catch (cancelErr) {
-          hilog.info(DOMAIN, TAG, 'cancel before connected push: %{public}s', JSON.stringify(cancelErr));
+          hilog.info(DOMAIN, TAG, 'cancel before push: %{public}s', JSON.stringify(cancelErr));
         }
       }
       const openAgent: WantAgent | null = await this.makeOpenAgent();
-      const buttons: notificationManager.NotificationActionButton[] = await this.collectButtons(state, openAgent);
+      const buttons: notificationManager.NotificationActionButton[] = await this.collectButtons(state, configName, openAgent);
       try {
         await notificationManager.publish(this.buildRequest(state, configName, detail, openAgent, buttons));
         hilog.info(DOMAIN, TAG, 'notification published: state=%{public}d buttons=%{public}d', state, buttons.length);

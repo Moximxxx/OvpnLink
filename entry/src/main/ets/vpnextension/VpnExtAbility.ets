@@ -254,6 +254,12 @@ export default class VpnExtAbility extends VpnExtensionAbility {
             fileLog(`dns push: ${dnsPart}`);
           }
         }
+        if (msg.startsWith('IFCONFIG6:')) {
+          VpnServiceManager.getInstance().applyIfconfig6(msg.substring(10));
+        }
+        if (msg.startsWith('ROUTE6:')) {
+          VpnServiceManager.getInstance().addIpv6RouteToken(msg.substring(7));
+        }
         if (msg.includes('EXITED')) {
           this.connecting = false;
           this.lastStartJson = '';
@@ -315,6 +321,10 @@ export default class VpnExtAbility extends VpnExtensionAbility {
     fileLog(`requestTunFd assignedIp=${this.assignedIp}`);
     try {
       const manager = VpnServiceManager.getInstance();
+      /* IFCONFIG6 / ROUTE6 都在 OPENTUN 之前由 core 同步写入，这里再读一次，
+       * 避免状态回调晚于建隧道导致 addresses 里没有 family=2 地址。 */
+      manager.applyIfconfig6(testNapi.getIpv6Config());
+      manager.applyIpv6RouteList(testNapi.getIpv6Routes());
       if (!manager.isInitialized()) {
         manager.init(this.context);
       }

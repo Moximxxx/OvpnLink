@@ -14,6 +14,11 @@ const TAG = 'VpnServiceManager';
 const DOMAIN = 0x0001;
 const LOG_PATH: string = '/data/storage/el2/base/cache/vpnext.log';
 
+class Ipv6RouteSpec {
+  public network: string = '';
+  public prefixLength: number = 0;
+}
+
 function fileLog(msg: string): void {
   try {
     const file = fs.openSync(LOG_PATH, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.APPEND);
@@ -31,15 +36,177 @@ export class VpnServiceManager {
   /* 服务端 DNS 推送（FR-4.18-10）：core ovpn_emit_dns → onStatus "DNS:..." → setDnsAddresses
    * 缓存，setupTun 时写入 VpnConfig.dnsAddresses（DNS 推送早于 OPENTUN，时序正确） */
   private dnsAddresses: string[] = [];
-
-  /** 设置服务端推送的 DNS 地址列表（连接建立过程中由 onStatus 调用） */
-  public setDnsAddresses(addrs: string[]): void {
-    this.dnsAddresses = addrs;
-    fileLog(`dnsAddresses set: ${addrs.join(',')}`);
-  }
+  private ipv6Address: string = '';
+  private ipv6PrefixLength: number = -1;
+  private ipv6Routes: Ipv6RouteSpec[] = [];
+  private tunMtu: number = 1500;
   /* PROTECTFD 早于 OPENTUN 到达（OpenVPN socket 创建在 TLS 前），此时 vpnConnection
    * 尚未创建。先缓存 fd，VpnConnection 创建成功后（setupTun）再统一 protect */
   private pendingProtectFds: number[] = [];
+
+  /** 合并服务端推送的 DNS 地址列表（IPv4/IPv6 可能分多条 management 消息到达） */
+  public setDnsAddresses(addrs: string[]): void {
+    for (const address of addrs) {
+      if (address.length > 0 && !this.dnsAddresses.includes(address)) {
+        this.dnsAddresses.push(address);
+      }
+    }
+    fileLog(`dnsAddresses set: ${this.dnsAddresses.join(',')}`);
+  }
+
+  /** 保存 OpenVPN IFCONFIG6 下发的 IPv6 地址和前缀，供创建 TUN 时启用双栈。 */
+  public setIpv6Config(address: string, prefixLength: number): void {
+    const normalized: string = this.normalizeIpv6(address);
+    const valid: boolean = normalized.includes(':') && Number.isInteger(prefixLength) &&
+      prefixLength >= 0 && prefixLength <= 128 && !this.isLinkLocalIpv6(normalized);
+    if (!valid) {
+      this.ipv6Address = '';
+      this.ipv6PrefixLength = -1;
+      fileLog(`invalid IPv6 config ignored: address=${address}, prefixLength=${prefixLength}`);
+      return;
+    }
+    this.ipv6Address = normalized;
+    this.ipv6PrefixLength = prefixLength;
+    fileLog(`IPv6 config set: ${normalized}/${prefixLength}`);
+  }
+
+  /**
+   * 解析 IFCONFIG6 文本："<addr>/<prefix> <mtu>"。
+   * 空文本表示本次连接没有 IPv6 地址，关闭 isIPv6Accepted。
+   */
+  public applyIfconfig6(config: string): void {
+    this.tunMtu = 1500;
+    const trimmed: string = config.trim();
+    if (trimmed.length === 0) {
+      this.ipv6Address = '';
+      this.ipv6PrefixLength = -1;
+      fileLog('no IPv6 config read before TUN');
+      return;
+    }
+    const parts: string[] = trimmed.split(' ');
+    const addressPart: string = parts[0];
+    const slash: number = addressPart.lastIndexOf('/');
+    if (slash <= 0 || slash + 1 >= addressPart.length) {
+      this.ipv6Address = '';
+      this.ipv6PrefixLength = -1;
+      fileLog(`invalid IFCONFIG6 push: ${trimmed}`);
+      return;
+    }
+    const prefixText: string = addressPart.substring(slash + 1);
+    const prefixLength: number = this.parsePrefix(prefixText);
+    if (prefixLength < 0 || prefixLength > 128) {
+      this.ipv6Address = '';
+      this.ipv6PrefixLength = -1;
+      fileLog(`invalid IFCONFIG6 push: ${trimmed}`);
+      return;
+    }
+    if (parts.length > 1) {
+      const mtu: number = this.parsePrefix(parts[1]);
+      if (mtu >= 1280 && mtu <= 65535) {
+        this.tunMtu = mtu;
+      }
+    }
+    this.setIpv6Config(addressPart.substring(0, slash), prefixLength);
+  }
+
+  /** 用 native 缓存的 ROUTE6 列表整体替换（逗号分隔的 "<network>/<prefix>"）。 */
+  public applyIpv6RouteList(list: string): void {
+    this.ipv6Routes = [];
+    const trimmed: string = list.trim();
+    if (trimmed.length === 0) {
+      fileLog('IPv6 routes set: (none)');
+      return;
+    }
+    const items: string[] = trimmed.split(',');
+    for (const item of items) {
+      this.addIpv6RouteToken(item);
+    }
+    fileLog(`IPv6 routes set: ${this.formatIpv6Routes()}`);
+  }
+
+  /** 追加一条 ROUTE6。重复前缀忽略。 */
+  public addIpv6RouteToken(token: string): void {
+    const trimmed: string = token.trim();
+    const slash: number = trimmed.lastIndexOf('/');
+    if (slash <= 0 || slash + 1 >= trimmed.length) {
+      return;
+    }
+    const network: string = this.normalizeIpv6(trimmed.substring(0, slash));
+    const prefixLength: number = this.parsePrefix(trimmed.substring(slash + 1));
+    if (!network.includes(':') || prefixLength < 0 || prefixLength > 128 || this.isLinkLocalIpv6(network)) {
+      fileLog(`invalid IPv6 route ignored: ${trimmed}`);
+      return;
+    }
+    for (const existing of this.ipv6Routes) {
+      if (existing.network === network && existing.prefixLength === prefixLength) {
+        return;
+      }
+    }
+    const spec: Ipv6RouteSpec = new Ipv6RouteSpec();
+    spec.network = network;
+    spec.prefixLength = prefixLength;
+    this.ipv6Routes.push(spec);
+    fileLog(`IPv6 route add: ${network}/${prefixLength}`);
+  }
+
+  private normalizeIpv6(raw: string): string {
+    let address: string = raw.trim();
+    if (address.startsWith('[') && address.indexOf(']') > 1) {
+      address = address.substring(1, address.indexOf(']'));
+    }
+    const zone: number = address.indexOf('%');
+    if (zone >= 0) {
+      address = address.substring(0, zone);
+    }
+    return address;
+  }
+
+  private isLinkLocalIpv6(address: string): boolean {
+    return address.toLowerCase().startsWith('fe80:');
+  }
+
+  private parsePrefix(text: string): number {
+    if (text.length === 0) {
+      return -1;
+    }
+    for (let i: number = 0; i < text.length; i++) {
+      const code: number = text.charCodeAt(i);
+      if (code < 48 || code > 57) {
+        return -1;
+      }
+    }
+    const value: number = parseInt(text, 10);
+    if (!Number.isInteger(value) || value < 0 || value > 65535) {
+      return -1;
+    }
+    return value;
+  }
+
+  private formatIpv6Routes(): string {
+    if (this.ipv6Routes.length === 0) {
+      return '(none)';
+    }
+    const parts: string[] = [];
+    for (const spec of this.ipv6Routes) {
+      parts.push(`${spec.network}/${spec.prefixLength}`);
+    }
+    return parts.join(',');
+  }
+
+  private makeIpv6Route(network: string, prefixLength: number, isDefault: boolean): connection.RouteInfo {
+    const destination: connection.LinkAddress = {
+      address: { address: network, family: 2 },
+      prefixLength: prefixLength,
+    };
+    const route: connection.RouteInfo = {
+      interface: 'vpn-tun',
+      destination: destination,
+      gateway: { address: this.ipv6Address, family: 2 },
+      hasGateway: false,
+      isDefaultRoute: isDefault,
+    };
+    return route;
+  }
 
   public static getInstance(): VpnServiceManager {
     if (VpnServiceManager.instance === null) {
@@ -75,6 +242,8 @@ export class VpnServiceManager {
    *
    * 路由设计（对齐 OpenVPN redirect-gateway 语义）：
    *   - 默认路由 0.0.0.0/0 → tun（全局代理；本地服务端未 push redirect 时也兼容）
+   *   - 服务端下发 IFCONFIG6 时 isIPv6Accepted=true，addresses 增加 family=2 地址；
+   *     ROUTE6 写入 routes，没有 IPv6 路由时补 ::/0，使 IPv6 流量进入隧道
    *   - 隧道对端 socket 排除由 protect(fd) 完成（OpenVPN PROTECTFD → VpnConnection.protect），
    *     避免 UDP/TCP 隧道包被默认路由引回 tun 自环
    */
@@ -84,7 +253,7 @@ export class VpnServiceManager {
     fileLog(`setupTun called, currentFd=${this.currentFd}, ip=${ip ?? ''}`);
     if (this.currentFd >= 0) {
       hilog.info(DOMAIN, TAG, `setupTun: reuse existing fd=${this.currentFd}`);
-      fileLog(`setupTun: reuse existing fd=${this.currentFd}`);
+      fileLog(`setupTun: reuse existing fd=${this.currentFd}, ipv6=${this.ipv6Address}/${this.ipv6PrefixLength} routes=${this.formatIpv6Routes()}`);
       return this.currentFd;
     }
 
@@ -113,10 +282,31 @@ export class VpnServiceManager {
       hasGateway: false,
       isDefaultRoute: true,
     };
+    const addresses: connection.LinkAddress[] = [vpnAddr];
+    const routes: connection.RouteInfo[] = [defaultRoute];
+    const ipv6Enabled: boolean = this.ipv6Address.length > 0 && this.ipv6PrefixLength >= 0;
+    if (ipv6Enabled) {
+      const vpnAddr6: connection.LinkAddress = {
+        address: { address: this.ipv6Address, family: 2 },
+        prefixLength: this.ipv6PrefixLength,
+      };
+      addresses.push(vpnAddr6);
+      /* 有服务端 ROUTE6 时按推送安装（redirect-gateway ipv6 不是 ::/0）。
+       * 没有路由时补 ::/0，否则仅有地址时部分系统不会把 IPv6 流量送进隧道。 */
+      if (this.ipv6Routes.length === 0) {
+        routes.push(this.makeIpv6Route('::', 0, true));
+      } else {
+        for (const spec of this.ipv6Routes) {
+          routes.push(this.makeIpv6Route(spec.network, spec.prefixLength, spec.prefixLength === 0));
+        }
+      }
+    }
     const config: vpnExtension.VpnConfig = {
-      addresses: [vpnAddr],
-      routes: [defaultRoute],
-      mtu: 1500,
+      addresses: addresses,
+      routes: routes,
+      mtu: this.tunMtu,
+      isIPv4Accepted: true,
+      isIPv6Accepted: ipv6Enabled,
       /* 服务端 DNS 推送（FR-4.18-10）：core 收到 push dhcp-option DNS →
        * ovpn_emit_dns → onStatus "DNS:..." → setDnsAddresses 缓存，
        * setupTun 时写入 VpnConfig，系统 VPN 框架按推送 DNS 生效 */
@@ -127,7 +317,10 @@ export class VpnServiceManager {
       const fd = await conn.create(config);
       this.currentFd = fd;
       hilog.info(DOMAIN, TAG, `setupTun ok, fd=${fd}`);
-      fileLog(`setupTun ok, fd=${fd}`);
+      const ipv6Log: string = ipv6Enabled ?
+        `${this.ipv6Address}/${this.ipv6PrefixLength} routes=${this.ipv6Routes.length === 0 ? '::/0' : this.formatIpv6Routes()}` :
+        'disabled';
+      fileLog(`setupTun ok, fd=${fd}, mtu=${this.tunMtu}, ipv6=${ipv6Log}`);
       /* VpnConnection 已就绪，补 protect 之前缓存的 fd（PROTECTFD 早于 OPENTUN） */
       this.flushPendingProtects();
       return fd;
@@ -236,6 +429,10 @@ export class VpnServiceManager {
     this.vpnConnection = null;
     this.currentFd = -1;
     this.dnsAddresses = [];
+    this.ipv6Address = '';
+    this.ipv6PrefixLength = -1;
+    this.ipv6Routes = [];
+    this.tunMtu = 1500;
     this.pendingProtectFds = [];
     if (conn === null) {
       return;

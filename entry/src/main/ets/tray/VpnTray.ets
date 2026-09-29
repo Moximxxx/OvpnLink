@@ -20,7 +20,10 @@ const MENU_SEP: string = '\u0001';
 const MAX_CONFIG_ITEMS: number = 18;
 
 export type TrayAction = 'connect' | 'disconnect' | 'reconnect' | 'status' | 'log' | 'edit' |
-  'clearpass' | 'import' | 'settings' | 'exit' | 'show';
+  'clearpass' | 'import' | 'import-as' | 'import-url' | 'settings' | 'exit' | 'show';
+
+/** 某一份配置在托盘一级菜单上的标记。同一时间只有当前会话那一份不是 idle。 */
+export type TrayLinkState = 'connected' | 'connecting' | 'idle';
 
 export interface TrayCommand {
   action: TrayAction;
@@ -36,16 +39,21 @@ export class VpnTray {
   private static hover: string = '';
   private static held: image.PixelMap[] = [];
   private static handler: ((cmd: TrayCommand) => void) | null = null;
+  private static activeName: string = '';
+  private static linkState: TrayLinkState = 'idle';
+  private static checkWhite: image.PixelMap | null = null;
+  private static checkBlack: image.PixelMap | null = null;
+  private static connectingMark: image.PixelMap | null = null;
 
   public static setHandler(handler: (cmd: TrayCommand) => void): void {
     VpnTray.handler = handler;
   }
 
-  /** 按当前配置列表、提示文字和图标名刷新托盘。重复调用会排队，避免接口调用过频。 */
+  /** 按当前配置列表、提示文字、图标和连接标记刷新托盘。重复调用会排队，避免接口调用过频。 */
   public static sync(context: common.UIAbilityContext, configs: string[], hoverTips: string,
-    iconName: string): void {
+    iconName: string, activeName: string, linkState: TrayLinkState): void {
     VpnTray.pending = VpnTray.pending.then((): Promise<void> => {
-      return VpnTray.apply(context, configs, hoverTips, iconName);
+      return VpnTray.apply(context, configs, hoverTips, iconName, activeName, linkState);
     }).catch((e: Object): void => {
       hilog.error(DOMAIN, TAG, 'tray sync failed: %{public}s', JSON.stringify(e));
     });
@@ -75,6 +83,14 @@ export class VpnTray {
       VpnTray.emit('import', '');
       return;
     }
+    if (code === 'import-as') {
+      VpnTray.emit('import-as', '');
+      return;
+    }
+    if (code === 'import-url') {
+      VpnTray.emit('import-url', '');
+      return;
+    }
     if (code === 'settings') {
       VpnTray.emit('settings', '');
       return;
@@ -91,8 +107,25 @@ export class VpnTray {
     const name: string = code.substring(sep + MENU_SEP.length);
     if (action === 'connect' || action === 'disconnect' || action === 'reconnect' ||
       action === 'status' || action === 'log' || action === 'edit' || action === 'clearpass') {
-      VpnTray.emit(action as TrayAction, name);
+      const cmd: TrayAction = action as TrayAction;
+      if (!VpnTray.allow(cmd, name)) {
+        hilog.info(DOMAIN, TAG, 'tray item disabled: %{public}s %{public}s', action, name);
+        return;
+      }
+      VpnTray.emit(cmd, name);
     }
+  }
+
+  /** 二级菜单里当前状态下不可点的项。界面上仍保留，点击不执行。 */
+  private static allow(action: TrayAction, name: string): boolean {
+    const state: TrayLinkState = name === VpnTray.activeName ? VpnTray.linkState : 'idle';
+    if (state === 'connected') {
+      return action !== 'connect';
+    }
+    if (state === 'connecting') {
+      return action !== 'connect' && action !== 'clearpass';
+    }
+    return action !== 'disconnect' && action !== 'reconnect' && action !== 'status';
   }
 
   private static emit(action: TrayAction, configName: string): void {
@@ -143,6 +176,27 @@ export class VpnTray {
     return item;
   }
 
+  private static stateOf(name: string): TrayLinkState {
+    if (name === VpnTray.activeName && VpnTray.linkState !== 'idle') {
+      return VpnTray.linkState;
+    }
+    return 'idle';
+  }
+
+  private static markOf(state: TrayLinkState): statusBarManager.StatusBarMenuItemOptions | undefined {
+    if (state === 'connected' && VpnTray.checkWhite !== null && VpnTray.checkBlack !== null) {
+      const icon: statusBarManager.StatusBarItemIcon = { white: VpnTray.checkWhite, black: VpnTray.checkBlack };
+      const options: statusBarManager.StatusBarMenuItemOptions = { icon: icon };
+      return options;
+    }
+    if (state === 'connecting' && VpnTray.connectingMark !== null) {
+      const icon: statusBarManager.StatusBarItemIcon = { white: VpnTray.connectingMark, black: VpnTray.connectingMark };
+      const options: statusBarManager.StatusBarMenuItemOptions = { icon: icon };
+      return options;
+    }
+    return undefined;
+  }
+
   private static configItem(name: string): statusBarManager.StatusBarMenuItem {
     const subs: statusBarManager.StatusBarSubMenuItem[] = [
       VpnTray.subItem('连接', VpnTray.code('connect', name)),
@@ -158,6 +212,10 @@ export class VpnTray {
       menuCode: VpnTray.code('profile', name),
       subMenu: subs
     };
+    const mark: statusBarManager.StatusBarMenuItemOptions | undefined = VpnTray.markOf(VpnTray.stateOf(name));
+    if (mark !== undefined) {
+      item.options = mark;
+    }
     return item;
   }
 
@@ -170,7 +228,11 @@ export class VpnTray {
     const importItem: statusBarManager.StatusBarMenuItem = {
       title: '导入',
       menuCode: 'import-menu',
-      subMenu: [VpnTray.subItem('导入配置文件...', 'import-file')]
+      subMenu: [
+        VpnTray.subItem('导入配置文件...', 'import-file'),
+        VpnTray.subItem('从Access Server导入...', 'import-as'),
+        VpnTray.subItem('从URL导入...', 'import-url')
+      ]
     };
     const tail: statusBarManager.StatusBarMenuItem[] = [
       importItem,
@@ -186,7 +248,7 @@ export class VpnTray {
 
   private static menuSignature(configs: string[]): string {
     const shown: string[] = configs.length > MAX_CONFIG_ITEMS ? configs.slice(0, MAX_CONFIG_ITEMS) : configs;
-    return shown.join('\n');
+    return `v5\n${VpnTray.linkState}\n${VpnTray.activeName}\n${shown.join('\n')}`;
   }
 
   private static clipTip(tip: string): string {
@@ -194,11 +256,12 @@ export class VpnTray {
     return text.length > 128 ? text.substring(0, 128) : text;
   }
 
-  private static async loadIcon(context: common.UIAbilityContext, mediaName: string): Promise<image.PixelMap> {
+  private static async loadIcon(context: common.UIAbilityContext, mediaName: string,
+    side: number = 48): Promise<image.PixelMap> {
     const bytes: Uint8Array = await context.resourceManager.getMediaByName(mediaName);
     const buffer: ArrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     const source: image.ImageSource = image.createImageSource(buffer);
-    const pixel: image.PixelMap = await source.createPixelMap({ desiredSize: { width: 48, height: 48 } });
+    const pixel: image.PixelMap = await source.createPixelMap({ desiredSize: { width: side, height: side } });
     await source.release();
     return pixel;
   }
@@ -224,9 +287,73 @@ export class VpnTray {
     }
   }
 
+  private static put(px: Uint8Array, width: number, height: number, x: number, y: number,
+    r: number, g: number, b: number): void {
+    if (x < 0 || y < 0 || x >= width || y >= height) {
+      return;
+    }
+    const i: number = (y * width + x) * 4;
+    px[i] = r;
+    px[i + 1] = g;
+    px[i + 2] = b;
+    px[i + 3] = 255;
+  }
+
+  private static stroke(px: Uint8Array, width: number, height: number,
+    x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number): void {
+    const dx: number = x1 - x0;
+    const dy: number = y1 - y0;
+    const dist: number = Math.max(Math.abs(dx), Math.abs(dy));
+    const steps: number = dist < 1 ? 1 : dist;
+    for (let s = 0; s <= steps; s++) {
+      const x: number = x0 + Math.round(dx * s / steps);
+      const y: number = y0 + Math.round(dy * s / steps);
+      VpnTray.put(px, width, height, x, y, r, g, b);
+      VpnTray.put(px, width, height, x + 1, y, r, g, b);
+      VpnTray.put(px, width, height, x, y + 1, r, g, b);
+    }
+  }
+
+  private static bitmap(px: Uint8Array, width: number, height: number): image.PixelMap {
+    const copy: Uint8Array = new Uint8Array(px);
+    const buffer: ArrayBuffer = copy.buffer.slice(copy.byteOffset, copy.byteOffset + copy.byteLength);
+    const options: image.InitializationOptions = {
+      size: { width: width, height: height },
+      srcPixelFormat: image.PixelMapFormat.RGBA_8888,
+      pixelFormat: image.PixelMapFormat.RGBA_8888,
+      alphaType: image.AlphaType.UNPREMUL
+    };
+    return image.createPixelMapSync(buffer, options);
+  }
+
+  /** 已连接用对钩。连接中用 connecting.png。带二级菜单时 selected 不生效，所以画在默认图标上。 */
+  private static async ensureMarks(context: common.UIAbilityContext): Promise<void> {
+    if (VpnTray.checkWhite === null) {
+      const size: number = 24;
+      const check: Uint8Array = new Uint8Array(size * size * 4);
+      VpnTray.stroke(check, size, size, 5, 12, 10, 18, 32, 32, 32);
+      VpnTray.stroke(check, size, size, 10, 18, 19, 6, 32, 32, 32);
+      VpnTray.checkBlack = VpnTray.bitmap(check, size, size);
+      const light: Uint8Array = new Uint8Array(size * size * 4);
+      VpnTray.stroke(light, size, size, 5, 12, 10, 18, 255, 255, 255);
+      VpnTray.stroke(light, size, size, 10, 18, 19, 6, 255, 255, 255);
+      VpnTray.checkWhite = VpnTray.bitmap(light, size, size);
+    }
+    if (VpnTray.connectingMark === null) {
+      VpnTray.connectingMark = await VpnTray.loadIcon(context, 'connecting', 24);
+    }
+  }
+
   private static async apply(context: common.UIAbilityContext, configs: string[], hoverTips: string,
-    iconName: string): Promise<void> {
+    iconName: string, activeName: string, linkState: TrayLinkState): Promise<void> {
     VpnTray.ensureListening();
+    VpnTray.activeName = activeName;
+    VpnTray.linkState = linkState;
+    try {
+      await VpnTray.ensureMarks(context);
+    } catch (markErr) {
+      hilog.warn(DOMAIN, TAG, 'menu mark skipped: %{public}s', JSON.stringify(markErr));
+    }
     const tip: string = VpnTray.clipTip(hoverTips);
     const menuKey: string = VpnTray.menuSignature(configs);
     const groups: statusBarManager.StatusBarGroupMenu[] = VpnTray.buildGroups(configs);
@@ -268,3 +395,4 @@ export class VpnTray {
     }
   }
 }
+
