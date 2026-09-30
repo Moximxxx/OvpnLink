@@ -1372,6 +1372,79 @@ struct Index {
     }
   }
 
+  /**
+   * 从选择器 URI 取出真实文件名。
+   * 非字母数字会被百分号编码，先解码，只认末尾的 .ovpn。
+   * jp-free-19.protonvpn.udp.ovpn 与 jp-free-19.protonvpn.tcp.ovpn 因此仍是两份配置。
+   */
+  private importFileName(uri: string): string {
+    let end: number = uri.length;
+    const query: number = uri.indexOf('?');
+    const hash: number = uri.indexOf('#');
+    if (query >= 0) {
+      end = Math.min(end, query);
+    }
+    if (hash >= 0) {
+      end = Math.min(end, hash);
+    }
+    const path: string = uri.substring(0, end);
+    const slash: number = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+    let name: string = slash >= 0 ? path.substring(slash + 1) : path;
+    try {
+      name = decodeURIComponent(name);
+    } catch (ignored) {
+      // 非法编码时保留原片段
+    }
+    if (name.length === 0) {
+      name = 'imported.ovpn';
+    }
+    if (!name.toLowerCase().endsWith('.ovpn')) {
+      name = `${name}.ovpn`;
+    }
+    return name;
+  }
+
+  /** 去掉末尾扩展名，中间的 .udp / .tcp 留在配置名里。 */
+  private profileStem(fileName: string): string {
+    if (fileName.toLowerCase().endsWith('.ovpn')) {
+      return fileName.substring(0, fileName.length - '.ovpn'.length);
+    }
+    return fileName;
+  }
+
+  /**
+   * statSync 在文件不存在时抛错。
+   * accessSync 在当前接口下不存在则返回 false 且不抛错，不能把“没抛错”当成已存在。
+   */
+  private fileExists(path: string): boolean {
+    try {
+      fs.statSync(path);
+      return true;
+    } catch (missing) {
+      return false;
+    }
+  }
+
+  /**
+   * 托盘里已经有这份配置名，或目标文件已在配置目录时，先问是否替换。
+   * 选「否」则这次导入取消。比较的是完整配置名，udp 与 tcp 互不覆盖。
+   */
+  private async confirmReplaceExisting(configName: string, destPath: string): Promise<boolean> {
+    const exists: boolean = this.allConfigs.indexOf(configName) >= 0 || this.fileExists(destPath);
+    if (!exists) {
+      return true;
+    }
+    const choice: promptAction.ShowDialogSuccessResponse = await promptAction.showDialog({
+      title: 'OpenVPN GUI',
+      message: `名为'${configName}'的配置已存在。您想替换它吗？`,
+      buttons: [
+        { text: '是', color: '#0078d4' },
+        { text: '否', color: '#000000' }
+      ]
+    });
+    return choice.index === 0;
+  }
+
   /* 导入配置（对齐原版 --import）：文件选择器选 .ovpn → 复制到 config 目录 → 重新扫描 */
   private async importConfig(): Promise<void> {
     try {
@@ -1382,14 +1455,13 @@ struct Index {
         return;  // 用户取消选择
       }
       const srcUri: string = uris[0];
-      /* 从 uri 提取文件名（picker uri 形如 file://media/.../xxx.ovpn 或 datashare:///...） */
-      const segs: string[] = srcUri.split('/');
-      let fileName: string = segs[segs.length - 1] ?? 'imported.ovpn';
-      if (!fileName.toLowerCase().endsWith('.ovpn')) {
-        fileName = `${fileName}.ovpn`;
-      }
+      const fileName: string = this.importFileName(srcUri);
       const destPath: string = `${this.configDir}/${fileName}`;
       hilog.info(DOMAIN, TAG, `import: ${srcUri} -> ${destPath}`);
+      const configName: string = this.profileStem(fileName);
+      if (await this.confirmReplaceExisting(configName, destPath) === false) {
+        return;
+      }
 
       /* 读源文件 → 写目标（pick uri 不能直接 fs.copy，需 open + read/write） */
       const srcFile = fs.openSync(srcUri, fs.OpenMode.READ_ONLY);
@@ -1407,7 +1479,7 @@ struct Index {
       /* 重新扫描，新配置出现在列表 */
       this.scanConfigDirectory();
       /* 自动选中新导入的配置 */
-      const idx: number = this.allConfigs.indexOf(fileName.replace('.ovpn', ''));
+      const idx: number = this.allConfigs.indexOf(this.profileStem(fileName));
       if (idx >= 0) {
         this.selectConfig(idx);
       }
@@ -1535,7 +1607,7 @@ struct Index {
       .alignItems(HorizontalAlign.Start)
 
       Row({ space: 12 }) {
-        Button('是(Y)')
+        Button('是')
           .width(88)
           .height(28)
           .fontSize(13)
@@ -1546,7 +1618,7 @@ struct Index {
             this.confirmExit();
           })
 
-        Button('否(N)')
+        Button('否')
           .width(88)
           .height(28)
           .fontSize(13)

@@ -233,7 +233,7 @@ struct ImportProfile {
 
   private fileExists(path: string): boolean {
     try {
-      fs.accessSync(path);
+      fs.statSync(path);
       return true;
     } catch (e) {
       return false;
@@ -265,14 +265,14 @@ struct ImportProfile {
     const dest: string = `${dir}/${base}.${ext}`;
     if (this.fileExists(dest)) {
       const choice: promptAction.ShowDialogSuccessResponse = await promptAction.showDialog({
-        title: '覆盖配置',
-        message: `${base} 已存在，是否覆盖？`,
+        title: 'OpenVPN GUI',
+        message: `名为'${base}'的配置已存在。您想替换它吗？`,
         buttons: [
-          { text: '取消', color: '#000000' },
-          { text: '覆盖', color: '#0078d4' }
+          { text: '是', color: '#0078d4' },
+          { text: '否', color: '#000000' }
         ]
       });
-      if (choice.index !== 1) {
+      if (choice.index !== 0) {
         this.message = '已取消';
         return '';
       }
