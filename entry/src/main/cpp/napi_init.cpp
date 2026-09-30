@@ -451,12 +451,23 @@ static napi_value Start(napi_env env, napi_callback_info info)
             proxy_password[end - start] = '\0';
         }
     }
-    /* silent（附加信息，日志） */
-    /* appendLog */
+    /* appendLog：JSON 布尔是 true/false，atoi 会把两者都读成 0。 */
     start = strstr(buf, "\"appendLog\":");
     if (start)
     {
-        append_log = atoi(start + strlen("\"appendLog\":"));
+        const char *val = start + strlen("\"appendLog\":");
+        while (*val == ' ' || *val == '\t')
+        {
+            val++;
+        }
+        if (strncmp(val, "true", 4) == 0 || *val == '1')
+        {
+            append_log = 1;
+        }
+        else if (strncmp(val, "false", 5) == 0 || *val == '0')
+        {
+            append_log = 0;
+        }
     }
     /* mgmtPortOffset */
     start = strstr(buf, "\"mgmtPortOffset\":");

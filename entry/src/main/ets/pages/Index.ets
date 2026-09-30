@@ -17,6 +17,7 @@ import { VpnServiceManager } from '../common/VpnServiceManager';
 import { VpnIpc, VpnUiMessage } from '../common/VpnIpc';
 import { VpnNotification, NotifyState } from '../notification/VpnNotification';
 import { VpnTray, TrayCommand, TrayLinkState } from '../tray/VpnTray';
+import { TrayKeepAlive } from '../tray/TrayKeepAlive';
 import { AppWindows, EXIT_CONFIRM_EVENT, PROFILE_IMPORTED_EVENT, SETTINGS_SAVED_EVENT } from '../common/AppWindows';
 import { connectionLogPath } from '../common/ProfileLog';
 import {
@@ -63,6 +64,11 @@ struct Index {
   // 连接状态
   @State statusText: string = '连接中';
   @State logLines: LogLine[] = [];
+  private logScroller: Scroller = new Scroller();
+  /** 停在最后一行时，新日志继续滚到底。手动离开底部后保持当前位置。 */
+  private logFollowTail: boolean = true;
+  private logUserScrolling: boolean = false;
+  private logScrollQueued: boolean = false;
   @State bytesIn: number = 0;
   @State bytesOut: number = 0;
   @State @Watch('syncVpnActive') isConnected: boolean = false;
@@ -84,6 +90,12 @@ struct Index {
   private cachedUsername: string = '';
   /** 每次真正发起新连接时加一。旧连接的延迟停止看到代际变了就不再拆扩展进程。 */
   private sessionEpoch: number = 0;
+  /** 用户主动断开。持久连接「自动」只在隧道自己断开后重连。 */
+  private userStopped: boolean = false;
+  /** 这次会话曾经连上。避免连接失败后被「自动」反复拉起。 */
+  private persistHadConnected: boolean = false;
+  private lastEchoText: string = '';
+  private lastEchoMs: number = 0;
   /** 同一次认证请求会从 auth 和 AUTH_REQUEST 各到一次，短时间内只处理一次。 */
   private lastAuthPromptMs: number = 0;
   private cachedPassword: string = '';
@@ -217,12 +229,16 @@ struct Index {
       // 扫描配置目录
       this.scanConfigDirectory();
 
-      /* 自动重启：启动时自动连接上次活动的配置（对齐原版 enable_auto_restart）。
-       * 注意 scanConfigDirectory 在单配置时会自动连接，这里处理多配置场景 */
-      if (this.appSettings.autoRestart && this.appSettings.lastConfigName !== '') {
-        const idx: number = this.allConfigs.indexOf(this.appSettings.lastConfigName);
-        if (idx >= 0 && !this.isConnecting && !this.isConnected) {
-          hilog.info(DOMAIN, TAG, `auto-restart: connecting to ${this.appSettings.lastConfigName}`);
+      /* 自动重启：只在勾选时连接。多个配置连上次那个；只有一个配置且没有记录时连这一个。 */
+      if (this.appSettings.autoRestart && !this.isConnecting && !this.isConnected) {
+        let idx: number = -1;
+        if (this.appSettings.lastConfigName !== '') {
+          idx = this.allConfigs.indexOf(this.appSettings.lastConfigName);
+        } else if (this.allConfigs.length === 1) {
+          idx = 0;
+        }
+        if (idx >= 0) {
+          hilog.info(DOMAIN, TAG, `auto-restart: connecting to ${this.allConfigs[idx]}`);
           this.selectConfig(idx);
           this.startConnection();
         }
@@ -241,13 +257,17 @@ struct Index {
     try {
       const prevDir: string = this.configDir;
       const prevExt: string = this.appSettings.configExt;
+      const prevMenu: number = this.appSettings.menuView;
       this.appSettings = await SettingsStore.getInstance().get();
       if (this.appSettings.configDir.length > 0) {
         this.configDir = this.appSettings.configDir;
       }
       hilog.info(DOMAIN, TAG, 'settings reloaded');
-      if (this.configDir !== prevDir || this.appSettings.configExt !== prevExt) {
+      if (this.configDir !== prevDir || this.appSettings.configExt !== prevExt
+        || this.appSettings.menuView !== prevMenu) {
         this.scanConfigDirectory();
+      } else {
+        this.refreshTray();
       }
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'reloadSettings: %{public}s', JSON.stringify(err));
@@ -464,11 +484,6 @@ struct Index {
       this.selectConfig(0);
 
       hilog.info(DOMAIN, TAG, `Loaded config: ${this.configName}`);
-
-      // 参考 Windows 原版：如果只有一个配置，自动启动连接
-      if (ovpnFiles.length === 1) {
-        this.startConnection();
-      }
       this.refreshTray();
     } catch (err) {
       const error = err as Error;
@@ -637,6 +652,7 @@ struct Index {
   }
 
   private async stopVpnSession(): Promise<void> {
+    this.userStopped = true;
     const epoch: number = this.sessionEpoch;
     VpnIpc.publishToExt('stop');
     try {
@@ -790,6 +806,10 @@ struct Index {
 
   private onExtStatus(msg: string): void {
     hilog.info(DOMAIN, TAG, `Status: ${msg}`);
+    if (msg.startsWith('ECHO:')) {
+      this.onEchoMessage(msg.substring(5));
+      return;
+    }
     /* 重新连接的 SIGHUP 会再次要密码。auth 消息若被较晚的状态盖掉，这里仍能弹出认证框。 */
     if (msg === 'AUTH_REQUEST') {
       this.onExtAuth(msg);
@@ -799,13 +819,46 @@ struct Index {
       this.isConnecting = false;
       this.coreRunning = false;
       this.statusText = '已断开';
-      if (this.appSettings.persistentConn === PersistentConn.MANUAL
-        || this.appSettings.persistentConn === PersistentConn.DISABLED) {
+      const stopped: boolean = this.userStopped;
+      const canPersist: boolean = this.persistHadConnected && !stopped
+        && this.appSettings.persistentConn === PersistentConn.AUTO
+        && this.configName.length > 0;
+      this.persistHadConnected = false;
+      if (this.appSettings.persistentConn === PersistentConn.DISABLED) {
         this.configName = '';
         this.selectedConfigIndex = -1;
         hilog.info(DOMAIN, TAG, 'persistent-conn disabled: cleared config selection');
+      } else if (canPersist) {
+        hilog.info(DOMAIN, TAG, 'persistent-conn auto: reconnect %{public}s', this.configName);
+        this.startConnection();
       }
     }
+  }
+
+  /** 配置里的 echo。永不则不弹窗；静音小时内同一条消息只弹一次。 */
+  private onEchoMessage(text: string): void {
+    const msg: string = text.trim();
+    if (msg.length === 0) {
+      return;
+    }
+    this.appendLog(`ECHO: ${msg}`);
+    if (this.appSettings.messageDisplay === 1) {
+      return;
+    }
+    const muteMs: number = this.appSettings.repeatMsgMuteHours * 3600 * 1000;
+    const nowMs: number = Date.now();
+    if (muteMs > 0 && msg === this.lastEchoText && nowMs - this.lastEchoMs < muteMs) {
+      return;
+    }
+    this.lastEchoText = msg;
+    this.lastEchoMs = nowMs;
+    promptAction.showDialog({
+      title: 'OpenVPN',
+      message: msg,
+      buttons: [{ text: '确定', color: '#007aff' }]
+    }).catch((e: Object) => {
+      hilog.warn(DOMAIN, TAG, 'echo dialog skipped: %{public}s', JSON.stringify(e));
+    });
   }
 
   private onExtLog(line: string): void {
@@ -898,6 +951,8 @@ struct Index {
       this.coreRunning = true;
       this.statusText = '已连接';
       notifyState = NotifyState.CONNECTED;
+      this.persistHadConnected = true;
+      this.userStopped = false;
       if (this.showAuthDialog) {
         this.showAuthDialog = false;
         hilog.info(DOMAIN, TAG, 'auth dialog closed on CONNECTED');
@@ -920,13 +975,15 @@ struct Index {
       notifyState = NotifyState.DISCONNECTING;
     }
 
-    let shouldNotify: boolean = true;
+    let shouldNotify: boolean = false;
     const showNotif: ShowNotifyMode = this.appSettings.showNotification;
-    if (this.appSettings.silentConn || showNotif === ShowNotifyMode.NEVER
-      || this.appSettings.messageDisplay === 1) {
-      shouldNotify = false;
-    } else if (showNotif === ShowNotifyMode.ON_CONNECT) {
-      shouldNotify = (state === 'CONNECTED' || state === 'EXITING');
+    if (!this.appSettings.silentConn && showNotif !== ShowNotifyMode.NEVER
+      && this.appSettings.messageDisplay !== 1) {
+      if (showNotif === ShowNotifyMode.ON_CONNECT_RECONNECT) {
+        shouldNotify = (state === 'CONNECTED' || state === 'RECONNECTING' || state === 'EXITING');
+      } else {
+        shouldNotify = (state === 'CONNECTED' || state === 'EXITING');
+      }
     }
 
     const muteMs: number = this.appSettings.repeatMsgMuteHours * 3600 * 1000;
@@ -967,9 +1024,56 @@ struct Index {
       if (this.logLines.length > 500) {
         this.logLines.splice(0, 100);
       }
+      this.followLogTail();
     } catch (err) {
       hilog.error(DOMAIN, TAG, `appendLog error`);
     }
+  }
+
+  private isUserLogScroll(source: ScrollSource): boolean {
+    return source === ScrollSource.DRAG || source === ScrollSource.FLING
+      || source === ScrollSource.OTHER_USER_INPUT || source === ScrollSource.SCROLL_BAR
+      || source === ScrollSource.SCROLL_BAR_FLING;
+  }
+
+  /** 手指、滚轮或滚动条离开底部时停住；回到最后一行后再跟随新日志。 */
+  private syncLogFollowTail(): void {
+    if (!this.logUserScrolling) {
+      return;
+    }
+    try {
+      this.logFollowTail = this.logScroller.isAtEnd();
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'log follow: %{public}s', JSON.stringify(e));
+    }
+  }
+
+  private onLogWillScroll(xOffset: number, yOffset: number, scrollState: ScrollState,
+    scrollSource: ScrollSource): void {
+    if (xOffset === 0 && yOffset === 0 && scrollState === ScrollState.Idle) {
+      return;
+    }
+    if (this.isUserLogScroll(scrollSource)) {
+      this.logUserScrolling = true;
+    }
+  }
+
+  private followLogTail(): void {
+    if (!this.logFollowTail || this.logScrollQueued) {
+      return;
+    }
+    this.logScrollQueued = true;
+    setTimeout(() => {
+      this.logScrollQueued = false;
+      if (!this.logFollowTail) {
+        return;
+      }
+      try {
+        this.logScroller.scrollEdge(Edge.Bottom);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'log scroll: %{public}s', JSON.stringify(e));
+      }
+    }, 32);
   }
 
   /* 日志颜色（参考 Windows OpenVPN GUI） */
@@ -1010,7 +1114,8 @@ struct Index {
       const tip: string = this.configName.length > 0 ? `${this.statusText} ${this.configName}` : this.statusText;
       const link: TrayLinkState = this.trayLinkState();
       const activeName: string = link === 'idle' ? '' : this.configName;
-      VpnTray.sync(context, this.allConfigs, tip, this.trayIconName(), activeName, link);
+      VpnTray.sync(context, this.allConfigs, tip, this.trayIconName(), activeName, link,
+        this.appSettings.menuView);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'refreshTray skipped: %{public}s', JSON.stringify(e));
     }
@@ -1057,14 +1162,16 @@ struct Index {
     return `${this.configDir}/${name}${suffix}`;
   }
 
-  /** 从隐藏/最小化恢复主窗口。托盘左键、显示状态走这里。 */
+  /** 托盘左键、显示状态把 hideAbility 收起的主界面再打开。 */
   private async showMainWindow(): Promise<void> {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await context.showAbility();
       const main: window.Window | null = AppWindows.mainWindow();
       const win: window.Window = main !== null ? main : await window.getLastWindow(context);
       await win.showWindow();
-      await win.recover();
+      win.recover().catch(() => {
+      });
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'showMainWindow: %{public}s', JSON.stringify(e));
     }
@@ -1168,7 +1275,7 @@ struct Index {
     }
   }
 
-  /** 把连接状态交给 Ability。窗口关闭和托盘退出在 onPrepareToTerminate 里读它。 */
+  /** 把连接状态交给托盘退出。关主窗口不看它，也不弹确认框。 */
   private syncVpnActive(): void {
     const active: boolean = this.isConnected || this.isConnecting || this.coreRunning;
     AppStorage.setOrCreate('vpnActive', active);
@@ -1189,11 +1296,16 @@ struct Index {
     this.performExit();
   }
 
+  private cancelExit(): void {
+    this.showExitDialog = false;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    TrayKeepAlive.onUserCancelledExit(context);
+  }
+
   private performExit(): void {
     this.stopVpnSession().then(() => {
-      AppStorage.setOrCreate('exitConfirmed', true);
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      context.terminateSelf();
+      TrayKeepAlive.finishExit(context);
     });
   }
 
@@ -1397,7 +1509,7 @@ struct Index {
           .fontColor('#000000')
           .textAlign(TextAlign.Center)
           .onClick(() => {
-            this.showExitDialog = false;
+            this.cancelExit();
           })
       }
       .width('100%')
@@ -1441,7 +1553,7 @@ struct Index {
           .fontColor('#000000')
           .backgroundColor('#e1e1e1')
           .onClick(() => {
-            this.showExitDialog = false;
+            this.cancelExit();
           })
       }
       .width('100%')
@@ -1643,7 +1755,7 @@ struct Index {
         .backgroundColor('#f0f0f0')
         .border({ width: { bottom: 1 }, color: '#d0d7de' })
 
-      Scroll() {
+      Scroll(this.logScroller) {
         Column() {
           ForEach(this.logLines, (line: LogLine) => {
             Text(line.text)
@@ -1661,6 +1773,16 @@ struct Index {
       .backgroundColor('#ffffff')
       .scrollBar(BarState.On)
       .align(Alignment.TopStart)
+      .onWillScroll((xOffset: number, yOffset: number, scrollState: ScrollState, scrollSource: ScrollSource) => {
+        this.onLogWillScroll(xOffset, yOffset, scrollState, scrollSource);
+      })
+      .onDidScroll(() => {
+        this.syncLogFollowTail();
+      })
+      .onScrollStop(() => {
+        this.syncLogFollowTail();
+        this.logUserScrolling = false;
+      })
 
       Column() {
         Row() {

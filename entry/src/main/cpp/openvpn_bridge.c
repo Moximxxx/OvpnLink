@@ -92,15 +92,41 @@ static void (*g_mgmt_log_cb)(const char *formatted) = NULL;
  * 控制字符和 <>:"/\|?*; 换成下划线。 */
 static char g_conn_log_path[512] = "/data/storage/el2/base/cache/openvpn.log";
 
+/* 界面回调是「级别|正文」，级别只用于上色。日志文件只保留正文。 */
+static const char *log_file_text(const char *formatted)
+{
+    const char *sep;
+    size_t i;
+
+    if (formatted == NULL || formatted[0] < '0' || formatted[0] > '9')
+    {
+        return formatted;
+    }
+    sep = strchr(formatted, '|');
+    if (sep == NULL || sep == formatted || (size_t)(sep - formatted) >= 3)
+    {
+        return formatted;
+    }
+    for (i = 0; formatted + i < sep; i++)
+    {
+        if (formatted[i] < '0' || formatted[i] > '9')
+        {
+            return formatted;
+        }
+    }
+    return sep + 1;
+}
+
 static void on_mgmt_log(const char *formatted)
 {
-    /* 落地连接日志（供 hdc 读取，等同原版 viewlog 的 log 文件） */
+    /* 落地连接日志（供查看日志打开，等同原版 viewlog 的 log 文件） */
     if (formatted)
     {
+        const char *text = log_file_text(formatted);
         int fd = open(g_conn_log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (fd >= 0)
         {
-            write(fd, formatted, strlen(formatted));
+            write(fd, text, strlen(text));
             write(fd, "\n", 1);
             close(fd);
         }
@@ -112,10 +138,24 @@ static void on_mgmt_log(const char *formatted)
     }
 }
 
+static void emit_status(const char *msg);
+
+static void on_mgmt_echo(const char *message)
+{
+    char buf[1024];
+    if (message == NULL || message[0] == '\0')
+    {
+        return;
+    }
+    snprintf(buf, sizeof(buf), "ECHO:%s", message);
+    emit_status(buf);
+}
+
 void ovpn_set_mgmt_log_callback(void (*log_cb)(const char *formatted))
 {
     g_mgmt_log_cb = log_cb;
     mgmt_client_set_log_callback(on_mgmt_log);
+    mgmt_client_set_echo_callback(on_mgmt_echo);
 }
 
 /* openvpn_main 是 static 的，对外入口是 main()（非 _WIN32 下定义在 openvpn.c）。

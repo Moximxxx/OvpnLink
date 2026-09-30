@@ -29,6 +29,9 @@ void mgmt_client_set_state_callback(void (*cb)(const char *state, const char *de
 /* 设置日志推送回调（OpenVPN log on all 推送，格式 "level|line"） */
 void mgmt_client_set_log_callback(void (*cb)(const char *formatted));
 
+/* 设置 echo 推送回调（OpenVPN echo on all，正文是 >ECHO: 时间戳后面的消息） */
+void mgmt_client_set_echo_callback(void (*cb)(const char *message));
+
 /* 把 tun fd 通过 SCM_RIGHTS 传给 OpenVPN */
 int mgmt_client_send_tun_fd(int fd);
 

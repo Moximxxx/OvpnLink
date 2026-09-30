@@ -1,8 +1,9 @@
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
-import { emitter } from '@kit.BasicServicesKit';
+import { BusinessError, emitter } from '@kit.BasicServicesKit';
 import { AppWindows, EXIT_CONFIRM_EVENT } from '../common/AppWindows';
+import { TrayKeepAlive } from '../tray/TrayKeepAlive';
 
 const DOMAIN = 0x0000;
 const TAG = 'EntryAbility';
@@ -34,6 +35,7 @@ export default class EntryAbility extends UIAbility {
       hilog.error(DOMAIN, TAG, 'Failed to set colorMode. Cause: %{public}s', JSON.stringify(err));
     }
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onCreate');
+    TrayKeepAlive.attach(this.context);
     this.storeCliCommand(want);
   }
 
@@ -90,36 +92,56 @@ export default class EntryAbility extends UIAbility {
   }
 
   /**
-   * 预关闭。窗口右上角关闭、托盘系统「退出」都会先到这里，此时界面还在。
-   * 返回 true 取消本次销毁，返回 false 允许退出。
-   * 有活动连接时拦住，并让主界面弹出确认框；点「是」后再 terminateSelf。
-   * 必须在 module.json5 声明 ohos.permission.PREPARE_APP_TERMINATE，
-   * 否则系统侧 PrepareTerminateAbility 失败，窗口会被直接关掉。
+   * 托盘、Dock 的退出会到这里。右上角关闭由 windowWillClose 收掉窗口，不进这条退出。
+   * 返回 true 取消本次销毁，返回 false 允许进程结束。
+   * 有活动连接时先弹出确认框；点「是」后再 terminateSelf。
    */
   onPrepareToTerminate(): boolean {
-    return this.blockExitIfVpnActive();
+    return this.onSystemExit();
   }
 
   onPrepareToTerminateAsync(): Promise<boolean> {
-    return Promise.resolve(this.blockExitIfVpnActive());
+    return Promise.resolve(this.onSystemExit());
   }
 
-  private blockExitIfVpnActive(): boolean {
+  /** 右上角关闭：窗口收掉，不最小化，进程和托盘留着。不弹退出确认。 */
+  private keepAliveOnClose(main: window.Window): void {
+    try {
+      main.on('windowWillClose', (): Promise<boolean> => {
+        AppStorage.setOrCreate('titleBarClose', true);
+        this.context.hideAbility().then(() => {
+          hilog.info(DOMAIN, TAG, 'title bar close: window hidden, process kept');
+        }).catch((err: BusinessError) => {
+          hilog.error(DOMAIN, TAG, 'hideAbility: %{public}s', JSON.stringify(err));
+        });
+        return Promise.resolve(true);
+      });
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'windowWillClose: %{public}s', JSON.stringify(e));
+    }
+  }
+
+  private onSystemExit(): boolean {
     if (AppStorage.get<boolean>('exitConfirmed') === true) {
       hilog.info(DOMAIN, TAG, 'prepare terminate: exit confirmed');
       return false;
     }
+    if (AppStorage.get<boolean>('titleBarClose') === true) {
+      AppStorage.setOrCreate('titleBarClose', false);
+      hilog.info(DOMAIN, TAG, 'prepare terminate: title bar close, keep alive');
+      return true;
+    }
     const active: boolean = AppStorage.get<boolean>('vpnActive') ?? false;
-    hilog.info(DOMAIN, TAG, 'prepare terminate: vpnActive=%{public}s', active ? 'yes' : 'no');
+    hilog.info(DOMAIN, TAG, 'prepare terminate: tray exit, vpnActive=%{public}s', active ? 'yes' : 'no');
     if (!active) {
+      TrayKeepAlive.releaseBackground();
       return false;
     }
-    const main = AppWindows.mainWindow();
-    if (main !== null) {
-      main.showWindow().catch((e: Object) => {
-        hilog.warn(DOMAIN, TAG, 'show window for exit confirm: %{public}s', JSON.stringify(e));
-      });
-    }
+    this.context.showAbility().then(() => {
+      hilog.info(DOMAIN, TAG, 'window shown for exit confirm');
+    }).catch((err: BusinessError) => {
+      hilog.warn(DOMAIN, TAG, 'showAbility: %{public}s', JSON.stringify(err));
+    });
     emitter.emit({ eventId: EXIT_CONFIRM_EVENT });
     return true;
   }
@@ -135,6 +157,11 @@ export default class EntryAbility extends UIAbility {
         return;
       }
       hilog.info(DOMAIN, TAG, 'Succeeded in loading the content.');
+      try {
+        this.keepAliveOnClose(windowStage.getMainWindowSync());
+      } catch (closeErr) {
+        hilog.error(DOMAIN, TAG, 'keep alive bind: %{public}s', JSON.stringify(closeErr));
+      }
 
       /* 无头模式：CLI 连接/断开命令或显式 headless=1 时最小化主窗口（对齐原版
        * StartupVisibility.STARTUP_HIDE 语义；SDK 无 hide()，用 minimize() 最小化到

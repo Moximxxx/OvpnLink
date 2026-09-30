@@ -60,6 +60,9 @@ static void (*g_state_cb)(const char *state, const char *detail) = NULL;
  * 格式 "level|formatted_line"，level: 0=普通 1=错误 2=警告 */
 static void (*g_log_push_cb)(const char *formatted) = NULL;
 
+/* 回调函数：echo 消息（>ECHO 推送） */
+static void (*g_echo_cb)(const char *message) = NULL;
+
 /* 收到一行 management 消息时回调（用于日志/状态） */
 static void (*g_line_cb)(const char *line) = NULL;
 
@@ -186,6 +189,27 @@ static void parse_log(const char *line)
     {
         g_log_push_cb(out);
     }
+}
+
+/* >ECHO:<unix_ts>,<message> */
+static void parse_echo(const char *line)
+{
+    const char *prefix = ">ECHO:";
+    const char *body;
+    const char *comma;
+    const char *msg;
+    if (strncmp(line, prefix, strlen(prefix)) != 0)
+    {
+        return;
+    }
+    body = line + strlen(prefix);
+    comma = strchr(body, ',');
+    msg = comma != NULL ? comma + 1 : body;
+    if (msg[0] == '\0' || g_echo_cb == NULL)
+    {
+        return;
+    }
+    g_echo_cb(msg);
 }
 
 /* 解析 >STATE:<ts>,<STATE_NAME>,<detail>,... 推送（Windows GUI 的 state on 机制） */
@@ -328,6 +352,7 @@ static void *server_thread_main(void *arg)
          *   bytecount 5   → OpenVPN 每 5 秒推送 >BYTECOUNT 消息（流量） */
         send(g_client_sock, "state on\n", 9, 0);
         send(g_client_sock, "log on all\n", 11, 0);
+        send(g_client_sock, "echo on all\n", 12, 0);
         send(g_client_sock, "bytecount 5\n", 12, 0);
 
         /* 内层循环：读取 management 消息
@@ -413,6 +438,9 @@ static void *server_thread_main(void *arg)
 
             /* 日志推送（log on all） */
             parse_log(line);
+
+            /* echo 推送（echo on all）：>ECHO:<unix_ts>,<message> */
+            parse_echo(line);
 
             /* >PROXY:序号,TCP|UDP,主机 。必须在本线程立刻回答，OpenVPN 在等这条命令。 */
             const char *proxy_at = strstr(line, ">PROXY:");
@@ -664,6 +692,11 @@ void mgmt_client_set_state_callback(void (*cb)(const char *state, const char *de
 void mgmt_client_set_log_callback(void (*cb)(const char *formatted))
 {
     g_log_push_cb = cb;
+}
+
+void mgmt_client_set_echo_callback(void (*cb)(const char *message))
+{
+    g_echo_cb = cb;
 }
 
 /* 把 tun fd 通过 SCM_RIGHTS 传给 OpenVPN（TARGET_ANDROID 的 OPENTUN 协议）。

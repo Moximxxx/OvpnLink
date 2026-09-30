@@ -16,7 +16,7 @@ const IMPORT_NAME: string = 'ovpnImport';
 export const SETTINGS_SAVED_EVENT: number = 0x10002;
 /** 从 Access Server 或 URL 导入成功后通知主界面重新扫描。 */
 export const PROFILE_IMPORTED_EVENT: number = 0x10003;
-/** 窗口关闭或托盘退出被 onPrepareToTerminate 拦住后，通知主界面弹出确认框。 */
+/** 托盘或 Dock 退出、且还有活动连接时，通知主界面弹出确认框。关主窗口不发这个事件。 */
 export const EXIT_CONFIRM_EVENT: number = 0x10004;
 
 export class AppWindows {

@@ -353,8 +353,7 @@ struct Settings {
   }
 
   /** 分组框：持久连接（行内单选）
-   * 原版为 Windows 服务常驻语义；鸿蒙化重定义为断开行为：
-   *   自动 = 断开后回到就绪态（保留配置选择）；手动/禁用 = 断开后清空配置选择 */
+   * 自动 = 隧道自己断开后重连当前配置；手动 = 保留选择不重连；禁用 = 断开后清空选择。 */
   @Builder
   GBPersistentConn() {
     Stack({ alignContent: Alignment.TopStart }) {
@@ -364,7 +363,7 @@ struct Settings {
           { value: PersistentConn.MANUAL, label: '手动' },
           { value: PersistentConn.DISABLED, label: '禁用' }
         ], (v: number) => { this.settings.persistentConn = v; })
-        Text('鸿蒙化语义：自动=断开后保留配置选择；手动/禁用=断开后清空选择。')
+        Text('自动：隧道自己断开后重连当前配置。手动：断开后保留选择，不自动重连。禁用：断开后清空选择。')
           .fontSize(11)
           .fontColor('#8b949e')
           .width('100%')
@@ -556,7 +555,7 @@ struct Settings {
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
-        Text('扩展名影响主界面配置文件扫描（默认 ovpn），保存后重启应用生效；文件夹为鸿蒙沙箱路径，只读展示。')
+        Text('扩展名影响配置扫描（默认 ovpn），保存后立即重新扫描。文件夹是应用沙箱路径，不能改。')
           .fontSize(11)
           .fontColor('#8b949e')
           .width('100%')
@@ -624,7 +623,7 @@ struct Settings {
   }
 
   /** 分组框：配置菜单视图
-   * 原版为托盘菜单分组；鸿蒙化：自动/嵌套化 = 主界面配置按子目录分组显示，扁平化 = 平铺 */
+   * 扁平化只扫根目录。嵌套化按子目录分成托盘分组。自动在超过 25 个配置时分组。 */
   @Builder
   GBMenuView() {
     Stack({ alignContent: Alignment.TopStart }) {
@@ -634,7 +633,7 @@ struct Settings {
           { value: MenuView.FLAT, label: '扁平化' },
           { value: MenuView.NESTED, label: '嵌套化' }
         ], (v: number) => { this.settings.menuView = v; })
-        Text('鸿蒙化语义：影响主界面配置列表（子目录分组 / 平铺），保存后重启应用生效。')
+        Text('扁平化只列出根目录。嵌套化按子目录分成托盘分组。自动在配置超过 25 个时按子目录分组。保存后立即重新扫描。')
           .fontSize(11)
           .fontColor('#8b949e')
           .width('100%')
@@ -657,7 +656,7 @@ struct Settings {
   }
 
   /** 分组框：消息展示
-   * 原版 echo 消息弹窗抑制；鸿蒙化：永不 = 不弹出任何消息/通知，自动 + 静音小时数 = 抑制重复通知 */
+   * 自动弹出 echo，并按「显示通知」发状态通知。永不两者都不发。静音小时抑制重复。 */
   @Builder
   GBMsgDisplay() {
     Stack({ alignContent: Alignment.TopStart }) {
@@ -686,7 +685,7 @@ struct Settings {
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
-        Text('永不 = 不发布任何连接状态通知；静音小时数 = N 小时内同一状态通知只发一次。')
+        Text('自动：弹出配置里的 echo 消息，并按上面的规则发状态通知。永不：不弹 echo，也不发状态通知。静音小时内同一条 echo、同一种状态只出现一次。')
           .fontSize(11)
           .fontColor('#8b949e')
           .width('100%')
@@ -903,7 +902,7 @@ struct Settings {
     })
   }
 
-  /** "label + 路径 + '-' 按钮" 行（只读展示长路径）
+  /** 只读路径行。配置目录由沙箱固定，不提供浏览按钮。
    * 用 Text 而非 TextInput：TextInput 内容过长时直接截断；Text 多行自动换行，
    * maxLines=3 + 小字号，确保长路径完整可见。 */
   @Builder
@@ -920,13 +919,6 @@ struct Settings {
         .borderRadius(2)
         .maxLines(5)
         .textAlign(TextAlign.Start)
-      Button('-')
-        .width(32)
-        .height(28)
-        .fontSize(13)
-        .backgroundColor('#f0f0f0')
-        .fontColor('#404040')
-        .border({ width: 1, color: '#b0b0b0' })
     }
     .width('100%')
     .alignItems(VerticalAlign.Top)

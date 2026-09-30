@@ -12,6 +12,7 @@ import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import { emitter } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { TrayKeepAlive } from './TrayKeepAlive';
 
 const DOMAIN = 0x0001;
 const TAG = 'OpenVpnTray';
@@ -41,6 +42,8 @@ export class VpnTray {
   private static handler: ((cmd: TrayCommand) => void) | null = null;
   private static activeName: string = '';
   private static linkState: TrayLinkState = 'idle';
+  /** 0 自动（超过 25 个按子目录分组），1 扁平，2 始终按子目录分组。 */
+  private static menuView: number = 0;
   private static checkWhite: image.PixelMap | null = null;
   private static checkBlack: image.PixelMap | null = null;
   private static connectingMark: image.PixelMap | null = null;
@@ -51,9 +54,9 @@ export class VpnTray {
 
   /** 按当前配置列表、提示文字、图标和连接标记刷新托盘。重复调用会排队，避免接口调用过频。 */
   public static sync(context: common.UIAbilityContext, configs: string[], hoverTips: string,
-    iconName: string, activeName: string, linkState: TrayLinkState): void {
+    iconName: string, activeName: string, linkState: TrayLinkState, menuView: number = 0): void {
     VpnTray.pending = VpnTray.pending.then((): Promise<void> => {
-      return VpnTray.apply(context, configs, hoverTips, iconName, activeName, linkState);
+      return VpnTray.apply(context, configs, hoverTips, iconName, activeName, linkState, menuView);
     }).catch((e: Object): void => {
       hilog.error(DOMAIN, TAG, 'tray sync failed: %{public}s', JSON.stringify(e));
     });
@@ -219,11 +222,41 @@ export class VpnTray {
     return item;
   }
 
+  private static folderOf(name: string): string {
+    const slash: number = name.indexOf('/');
+    return slash > 0 ? name.substring(0, slash) : '';
+  }
+
   private static buildGroups(configs: string[]): statusBarManager.StatusBarGroupMenu[] {
     const shown: string[] = configs.length > MAX_CONFIG_ITEMS ? configs.slice(0, MAX_CONFIG_ITEMS) : configs;
+    const grouped: boolean = VpnTray.menuView === 2 || (VpnTray.menuView === 0 && shown.length > 25);
     const profiles: statusBarManager.StatusBarMenuItem[] = [];
-    for (const name of shown) {
-      profiles.push(VpnTray.configItem(name));
+    const folderGroups: statusBarManager.StatusBarGroupMenu[] = [];
+    if (!grouped) {
+      for (const name of shown) {
+        profiles.push(VpnTray.configItem(name));
+      }
+    } else {
+      const folders: string[] = [];
+      const buckets: string[][] = [];
+      for (const name of shown) {
+        const folder: string = VpnTray.folderOf(name);
+        let idx: number = folders.indexOf(folder);
+        if (idx < 0) {
+          const row: string[] = [];
+          folders.push(folder);
+          buckets.push(row);
+          idx = folders.length - 1;
+        }
+        buckets[idx].push(name);
+      }
+      for (const bucket of buckets) {
+        const items: statusBarManager.StatusBarMenuItem[] = [];
+        for (const name of bucket) {
+          items.push(VpnTray.configItem(name));
+        }
+        folderGroups.push(items);
+      }
     }
     const importItem: statusBarManager.StatusBarMenuItem = {
       title: '导入',
@@ -239,7 +272,11 @@ export class VpnTray {
       VpnTray.leaf('选项...', 'settings')
     ];
     const groups: statusBarManager.StatusBarGroupMenu[] = [];
-    if (profiles.length > 0) {
+    if (folderGroups.length > 0) {
+      for (const folder of folderGroups) {
+        groups.push(folder);
+      }
+    } else if (profiles.length > 0) {
       groups.push(profiles);
     }
     groups.push(tail);
@@ -248,7 +285,7 @@ export class VpnTray {
 
   private static menuSignature(configs: string[]): string {
     const shown: string[] = configs.length > MAX_CONFIG_ITEMS ? configs.slice(0, MAX_CONFIG_ITEMS) : configs;
-    return `v5\n${VpnTray.linkState}\n${VpnTray.activeName}\n${shown.join('\n')}`;
+    return `v6\n${VpnTray.menuView}\n${VpnTray.linkState}\n${VpnTray.activeName}\n${shown.join('\n')}`;
   }
 
   private static clipTip(tip: string): string {
@@ -345,10 +382,11 @@ export class VpnTray {
   }
 
   private static async apply(context: common.UIAbilityContext, configs: string[], hoverTips: string,
-    iconName: string, activeName: string, linkState: TrayLinkState): Promise<void> {
+    iconName: string, activeName: string, linkState: TrayLinkState, menuView: number): Promise<void> {
     VpnTray.ensureListening();
     VpnTray.activeName = activeName;
     VpnTray.linkState = linkState;
+    VpnTray.menuView = menuView;
     try {
       await VpnTray.ensureMarks(context);
     } catch (markErr) {
@@ -376,6 +414,7 @@ export class VpnTray {
       VpnTray.iconName = iconName;
       VpnTray.hover = tip;
       hilog.info(DOMAIN, TAG, 'tray added, configs=%{public}d', configs.length);
+      TrayKeepAlive.hold(context);
       return;
     }
     if (VpnTray.menuKey !== menuKey) {
