@@ -356,7 +356,40 @@ export class SettingsStore {
     }
   }
 
-  /** 清除某配置已保存的凭据 */
+  /** 只记住用户名，并清掉已存密码。未勾选保存密码时用这个。 */
+  public async rememberUsername(configName: string, username: string): Promise<void> {
+    if (!this.prefs || configName.length === 0 || username.length === 0) {
+      return;
+    }
+    try {
+      await this.prefs.put(`cred_${configName}_user`, username);
+      try {
+        await this.prefs.delete(`cred_${configName}_pass`);
+      } catch (missing) {
+        // 本来就没有密码
+      }
+      await this.prefs.flush();
+      hilog.info(DOMAIN, TAG, `username kept for ${configName}`);
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'rememberUsername failed: %{public}s', JSON.stringify(e));
+    }
+  }
+
+  /** 只删除已存密码，用户名留下。托盘「清除已保存的密码」用这个。 */
+  public async clearPassword(configName: string): Promise<void> {
+    if (!this.prefs || configName.length === 0) {
+      return;
+    }
+    try {
+      await this.prefs.delete(`cred_${configName}_pass`);
+      await this.prefs.flush();
+      hilog.info(DOMAIN, TAG, `password cleared for ${configName}`);
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'clearPassword failed: %{public}s', JSON.stringify(e));
+    }
+  }
+
+  /** 清除某配置已保存的凭据（用户名和密码都删）。设置里的清除用这个。 */
   public async clearCredentials(configName: string): Promise<void> {
     if (!this.prefs || configName.length === 0) {
       return;

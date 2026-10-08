@@ -60,7 +60,6 @@ struct ImportProfile {
       }
       AppStorage.setOrCreate('importedConfigName', saved);
       emitter.emit({ eventId: PROFILE_IMPORTED_EVENT });
-      promptAction.showToast({ message: `已导入 ${saved}`, duration: 2000 });
       this.closePage();
     } catch (e) {
       const err: Error = e as Error;

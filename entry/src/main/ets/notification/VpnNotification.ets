@@ -17,6 +17,8 @@ const DOMAIN = 0x0001;
 const TAG = 'OpenVpnNotify';
 /** 横幅停留时间。autoDeletedTime 为绝对时间戳，到期后通知从右下角和通知中心清除。 */
 const BANNER_HOLD_MS: number = 5000;
+/** 导入成功横幅单独编号，避免盖掉连接状态通知。 */
+const IMPORT_NOTIFICATION_ID: number = 20260814;
 
 /** 连接状态（用于通知内容映射，对齐原版托盘图标颜色） */
 export enum NotifyState {
@@ -236,6 +238,36 @@ export class VpnNotification {
       }
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'publish failed: %{public}s', JSON.stringify(e));
+    }
+  }
+
+  /**
+   * 导入成功横幅，对齐原版托盘气球：标题「已成功导入文件。」，正文为配置名。
+   * 不带连接按钮，数秒后自行消失，也不取消正在显示的连接通知。
+   */
+  public async publishImported(context: common.UIAbilityContext, configName: string): Promise<void> {
+    this.context = context;
+    try {
+      await this.ensureEnabled(context);
+      await this.ensureSlot();
+      const request: notificationManager.NotificationRequest = {
+        id: IMPORT_NOTIFICATION_ID,
+        notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
+        content: {
+          notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+          normal: {
+            title: '已成功导入文件。',
+            text: configName
+          }
+        },
+        tapDismissed: true,
+        isAlertOnce: false,
+        autoDeletedTime: new Date().getTime() + BANNER_HOLD_MS
+      };
+      await notificationManager.publish(request);
+      hilog.info(DOMAIN, TAG, 'import notification published: %{public}s', configName);
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'import notification failed: %{public}s', JSON.stringify(e));
     }
   }
 

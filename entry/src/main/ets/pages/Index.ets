@@ -83,6 +83,8 @@ struct Index {
   @State savePassword: boolean = false;
   @State authIsProxy: boolean = false;
   @State authCaption: string = '';
+  /** 已保存密码时，认证框底部的自动连接倒计时。0 表示不显示。 */
+  @State authAutoSeconds: number = 0;
 
   /* C 层 OpenVPN 是否在运行（定时查询，用于按钮权威状态） */
   @State @Watch('syncVpnActive') coreRunning: boolean = false;
@@ -99,6 +101,7 @@ struct Index {
   /** 同一次认证请求会从 auth 和 AUTH_REQUEST 各到一次，短时间内只处理一次。 */
   private lastAuthPromptMs: number = 0;
   private cachedPassword: string = '';
+  private authTimer: number = -1;
 
   private readonly versionText: string = 'OvpnLink 1.0.0/2.7.6';
   private configDir: string = '';
@@ -177,6 +180,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.stopAuthCountdown();
     this.stopUiPoll();
     VpnIpc.unsubscribe(this.uiSubscriber);
     this.uiSubscriber = null;
@@ -227,7 +231,7 @@ struct Index {
       hilog.info(DOMAIN, TAG, `settings loaded, configDir=${this.configDir} ext=${this.appSettings.configExt}`);
 
       // 扫描配置目录
-      this.scanConfigDirectory();
+      this.scanConfigDirectory(false);
 
       /* 自动重启：只在勾选时连接。多个配置连上次那个；只有一个配置且没有记录时连这一个。 */
       if (this.appSettings.autoRestart && !this.isConnecting && !this.isConnected) {
@@ -265,7 +269,7 @@ struct Index {
       hilog.info(DOMAIN, TAG, 'settings reloaded');
       if (this.configDir !== prevDir || this.appSettings.configExt !== prevExt
         || this.appSettings.menuView !== prevMenu) {
-        this.scanConfigDirectory();
+        this.scanConfigDirectory(false);
       } else {
         this.refreshTray();
       }
@@ -371,7 +375,7 @@ struct Index {
           hilog.error(DOMAIN, TAG, `CLI disconnect error: ${JSON.stringify(e)}`);
         }
       } else if (action === 'rescan') {
-        this.scanConfigDirectory();
+        this.scanConfigDirectory(false);
         hilog.info(DOMAIN, TAG, 'CLI: rescan done');
       } else if (action === 'smoke') {
         /* 双隧道冒烟验证（多连接前置闸门）：验证系统是否支持并发多 VPN */
@@ -432,7 +436,7 @@ struct Index {
   /**
    * 扫描配置目录 - 参考 Windows 的 BuildFileList 逻辑
    */
-  private scanConfigDirectory(): void {
+  private scanConfigDirectory(keepCurrent: boolean): void {
     try {
       // 检查目录是否存在
       const stat = fs.statSync(this.configDir);
@@ -479,7 +483,17 @@ struct Index {
       this.hasConfig = true;
       this.showNoConfigDialog = false;
 
-      // 默认选中第一个配置文件
+      /* 导入时保留当前配置和连接，只把新文件加进托盘。启动扫描才选中第一项。 */
+      if (keepCurrent && this.configName.length > 0) {
+        const kept: number = this.allConfigs.indexOf(this.configName);
+        if (kept >= 0) {
+          this.assignConfig(kept);
+        }
+        hilog.info(DOMAIN, TAG, `Rescan kept config: ${this.configName}`);
+        this.refreshTray();
+        return;
+      }
+
       this.selectedConfigIndex = 0;
       this.selectConfig(0);
 
@@ -593,6 +607,14 @@ struct Index {
       this.statusText = '连接中';
       this.coreRunning = true;
       this.assignedIp = '';
+      /* 新的一次界面连接重新弹出认证框。命令行已经放入的凭据保留。 */
+      if (this.cliUsername.length === 0) {
+        this.cachedUsername = '';
+        this.cachedPassword = '';
+      }
+      this.lastAuthPromptMs = 0;
+      this.showAuthDialog = false;
+      this.stopAuthCountdown();
 
       try {
         const stat = fs.statSync(this.configFilePath);
@@ -874,10 +896,12 @@ struct Index {
 
   private onExtAuth(info: string): void {
     if (info === 'HTTP Proxy' || info === 'SOCKS Proxy') {
+      this.stopAuthCountdown();
       this.authIsProxy = true;
       this.authCaption = info === 'HTTP Proxy' ? 'HTTP 代理认证' : 'SOCKS 代理认证';
       this.authUsername = '';
       this.authPassword = '';
+      this.savePassword = false;
       this.showAuthDialog = true;
       this.showMainWindow();
       return;
@@ -899,32 +923,37 @@ struct Index {
     }
     this.lastAuthPromptMs = nowMs;
     hilog.info(DOMAIN, TAG, 'Auth request received');
-    if (this.cachedUsername !== '') {
-      hilog.info(DOMAIN, TAG, 'Using cached credentials');
+    /* 命令行直接给了账号密码时仍静默提交。界面连接每次都弹出认证框。 */
+    if (this.cliUsername.length > 0 && this.cachedUsername !== '') {
+      hilog.info(DOMAIN, TAG, 'Using CLI credentials');
       VpnIpc.publishToExt('sendAuth', '', this.cachedUsername, this.cachedPassword);
-      this.authUsername = this.cachedUsername;
-      this.authPassword = this.cachedPassword;
+      return;
+    }
+    /* 同一次连接里用户已经点过确定，后续重试静默再送，不再弹第二层框。 */
+    if (this.cachedUsername !== '') {
+      hilog.info(DOMAIN, TAG, 'Resend credentials for this connection');
+      VpnIpc.publishToExt('sendAuth', '', this.cachedUsername, this.cachedPassword);
       return;
     }
     const store = SettingsStore.getInstance();
     store.getCredentials(this.configName).then((cred: SavedCredentials) => {
-      if (cred.username !== '' && cred.password !== '') {
-        hilog.info(DOMAIN, TAG, 'Using saved credentials (auto auth)');
-        appFileLog(`auto auth with saved credentials for ${this.configName}`);
-        VpnIpc.publishToExt('sendAuth', '', cred.username, cred.password);
-        this.cachedUsername = cred.username;
-        this.cachedPassword = cred.password;
-        this.authUsername = cred.username;
-        this.authPassword = cred.password;
-        this.showAuthDialog = false;
+      this.authUsername = cred.username;
+      const keptPass: boolean = cred.password.length > 0;
+      this.authPassword = keptPass ? cred.password : '';
+      this.savePassword = keptPass;
+      this.showAuthDialog = true;
+      this.showMainWindow();
+      if (keptPass) {
+        this.startAuthCountdown();
       } else {
-        this.authUsername = '';
-        this.authPassword = '';
-        this.showAuthDialog = true;
-        this.showMainWindow();
+        this.stopAuthCountdown();
       }
     }).catch((e: Error) => {
       hilog.error(DOMAIN, TAG, `getCredentials error: ${JSON.stringify(e)}`);
+      this.authUsername = '';
+      this.authPassword = '';
+      this.savePassword = false;
+      this.stopAuthCountdown();
       this.showAuthDialog = true;
       this.showMainWindow();
     });
@@ -954,6 +983,7 @@ struct Index {
       this.persistHadConnected = true;
       this.userStopped = false;
       if (this.showAuthDialog) {
+        this.stopAuthCountdown();
         this.showAuthDialog = false;
         hilog.info(DOMAIN, TAG, 'auth dialog closed on CONNECTED');
       }
@@ -1144,14 +1174,21 @@ struct Index {
   }
 
   private onProfileImported(): void {
-    this.scanConfigDirectory();
     const imported: string = AppStorage.get<string>('importedConfigName') ?? '';
-    if (imported.length === 0) {
-      return;
+    AppStorage.setOrCreate('importedConfigName', '');
+    this.scanConfigDirectory(true);
+    if (imported.length > 0) {
+      this.notifyImported(imported);
     }
-    const idx: number = this.allConfigs.indexOf(imported);
-    if (idx >= 0 && idx !== this.selectedConfigIndex) {
-      this.selectConfig(idx);
+  }
+
+  /** 导入成功横幅。配置名不含 .ovpn，与原版气球第二行一致。 */
+  private notifyImported(configName: string): void {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      VpnNotification.getInstance().publishImported(context, configName);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'import notify: %{public}s', JSON.stringify(e));
     }
   }
 
@@ -1245,13 +1282,7 @@ struct Index {
       return;
     }
     if (cmd.action === 'clearpass') {
-      SettingsStore.getInstance().clearCredentials(cmd.configName).then(() => {
-        if (this.configName === cmd.configName) {
-          this.cachedUsername = '';
-          this.cachedPassword = '';
-        }
-        promptAction.showToast({ message: `已清除 ${cmd.configName} 的已保存密码`, duration: 2000 });
-      });
+      this.confirmClearPassword(cmd.configName);
       return;
     }
     const idx: number = this.allConfigs.indexOf(cmd.configName);
@@ -1309,24 +1340,113 @@ struct Index {
     });
   }
 
-  /* 隐藏窗口到后台（等效原版 OpenVPN GUI 的 Hide：最小化窗口，进程常驻，
-   * 点击任务栏/桌面图标恢复）。VPN 连接不受影响，继续后台运行。 */
+  /* 与右上角关闭相同：hideAbility 收掉窗口，进程和托盘留着，不最小化。 */
   private async hideWindow(): Promise<void> {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const main: window.Window | null = AppWindows.mainWindow();
-      const win: window.Window = main !== null ? main : await window.getLastWindow(context);
-      await win.minimize();
-      hilog.info(DOMAIN, TAG, 'window minimized (hidden to background)');
+      await context.hideAbility();
+      hilog.info(DOMAIN, TAG, 'window hidden, process kept');
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'hide window failed: %{public}s', JSON.stringify(e));
     }
+  }
+
+  private stopAuthCountdown(): void {
+    if (this.authTimer >= 0) {
+      clearInterval(this.authTimer);
+      this.authTimer = -1;
+    }
+    this.authAutoSeconds = 0;
+  }
+
+  /** 已保存密码时从 5 秒倒数，到 0 等同点确定。 */
+  private startAuthCountdown(): void {
+    this.stopAuthCountdown();
+    this.authAutoSeconds = 5;
+    this.authTimer = setInterval(() => {
+      if (!this.showAuthDialog) {
+        this.stopAuthCountdown();
+        return;
+      }
+      if (this.authAutoSeconds <= 1) {
+        this.stopAuthCountdown();
+        this.submitAuth();
+        return;
+      }
+      this.authAutoSeconds = this.authAutoSeconds - 1;
+    }, 1000);
+  }
+
+  /** 确定或倒计时结束：提交当前框里的账号密码，并按勾选情况保存。 */
+  private submitAuth(): void {
+    if (!this.showAuthDialog) {
+      return;
+    }
+    this.stopAuthCountdown();
+    try {
+      VpnIpc.publishToExt('sendAuth', '', this.authUsername, this.authPassword);
+      hilog.info(DOMAIN, TAG, 'sendAuth posted to VpnExtAbility');
+      this.showAuthDialog = false;
+      if (!this.authIsProxy) {
+        this.cachedUsername = this.authUsername;
+        this.cachedPassword = this.authPassword;
+        const store = SettingsStore.getInstance();
+        if (this.authUsername.length > 0) {
+          if (this.savePassword && this.authPassword.length > 0) {
+            store.saveCredentials(this.configName, this.authUsername, this.authPassword);
+            appFileLog(`credentials saved for ${this.configName}`);
+          } else {
+            store.rememberUsername(this.configName, this.authUsername);
+            appFileLog(`username kept for ${this.configName}`);
+          }
+        }
+      }
+      this.authIsProxy = false;
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, `Auth error: ${JSON.stringify(err)}`);
+    }
+  }
+
+  /**
+   * 托盘「清除已保存的密码」。没有已存密码时不做任何事。
+   * 确定后只删密码，用户名留着。
+   */
+  private confirmClearPassword(configName: string): void {
+    const store = SettingsStore.getInstance();
+    store.getCredentials(configName).then((cred: SavedCredentials) => {
+      if (cred.password.length === 0) {
+        return;
+      }
+      promptAction.showDialog({
+        title: 'OpenVPN GUI',
+        message: `请按「确定」删除 [${configName}] 连接配置文件的已存密码。`,
+        buttons: [
+          { text: '确定', color: '#0078d4' },
+          { text: '取消', color: '#000000' }
+        ]
+      }).then((choice: promptAction.ShowDialogSuccessResponse) => {
+        if (choice.index !== 0) {
+          return;
+        }
+        store.clearPassword(configName).then(() => {
+          if (this.configName === configName) {
+            this.cachedPassword = '';
+            this.authPassword = '';
+            this.savePassword = false;
+          }
+          hilog.info(DOMAIN, TAG, 'password cleared for %{public}s', configName);
+        });
+      });
+    }).catch((e: Object) => {
+      hilog.error(DOMAIN, TAG, 'clearpass: %{public}s', JSON.stringify(e));
+    });
   }
 
   /* 取消认证：与原版 Windows OpenVPN GUI 一致——用户取消认证即拒绝连接。 */
   private cancelAuth(): void {
     try {
       hilog.info(DOMAIN, TAG, 'Auth cancelled, stopping connection');
+      this.stopAuthCountdown();
       this.showAuthDialog = false;
       this.authIsProxy = false;
       this.cachedUsername = '';
@@ -1476,13 +1596,9 @@ struct Index {
 
       hilog.info(DOMAIN, TAG, `imported: ${fileName}`);
       appFileLog(`config imported: ${fileName}`);
-      /* 重新扫描，新配置出现在列表 */
-      this.scanConfigDirectory();
-      /* 自动选中新导入的配置 */
-      const idx: number = this.allConfigs.indexOf(this.profileStem(fileName));
-      if (idx >= 0) {
-        this.selectConfig(idx);
-      }
+      /* 重新扫描。已有连接时不改选中项、不断开，只在托盘增加这一项。 */
+      this.scanConfigDirectory(true);
+      this.notifyImported(configName);
     } catch (err) {
       hilog.error(DOMAIN, TAG, `importConfig error: ${JSON.stringify(err)}`);
       appFileLog(`importConfig CATCH: ${JSON.stringify(err)}`);
@@ -1732,6 +1848,9 @@ struct Index {
               .margin({ right: 6 })
               .onChange((value: boolean) => {
                 this.savePassword = value;
+                if (!value) {
+                  this.stopAuthCountdown();
+                }
               })
 
             Text('保存密码')
@@ -1750,25 +1869,7 @@ struct Index {
             .backgroundColor('#e1e1e1')
             .fontColor('#000000')
             .onClick(() => {
-              try {
-      VpnIpc.publishToExt('sendAuth', '', this.authUsername, this.authPassword);
-      hilog.info(DOMAIN, TAG, 'sendAuth posted to VpnExtAbility');
-                this.showAuthDialog = false;
-                if (!this.authIsProxy) {
-                  /* 会话内缓存（OpenVPN 重试时不重复弹窗） */
-                  this.cachedUsername = this.authUsername;
-                  this.cachedPassword = this.authPassword;
-                  /* 勾选"保存密码"→ 持久化（下次连接自动认证，对齐原版 allow_password） */
-                  if (this.savePassword && this.authUsername !== '' && this.authPassword !== '') {
-                    SettingsStore.getInstance().saveCredentials(
-                      this.configName, this.authUsername, this.authPassword);
-                    appFileLog(`credentials saved for ${this.configName}`);
-                  }
-                }
-                this.authIsProxy = false;
-              } catch (err) {
-                hilog.error(DOMAIN, TAG, `Auth error: ${JSON.stringify(err)}`);
-              }
+              this.submitAuth();
             })
 
           Button('取消')
@@ -1783,6 +1884,14 @@ struct Index {
         }
         .width('100%')
         .justifyContent(FlexAlign.End)
+
+        if (this.authAutoSeconds > 0) {
+          Text(`在 ${this.authAutoSeconds} 秒后自动连接...`)
+            .fontSize(12)
+            .fontColor('#000000')
+            .width('100%')
+            .margin({ top: 4 })
+        }
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 18, bottom: 18 })
