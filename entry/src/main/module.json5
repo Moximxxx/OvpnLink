@@ -64,6 +64,9 @@
         "description": "OvpnLink 虚拟专网服务"
       }
     ],
+    "querySchemes": [
+      "https"
+    ],
     "requestPermissions": [
       {
         "name": "ohos.permission.INTERNET"

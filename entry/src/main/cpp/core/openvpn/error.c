@@ -612,6 +612,32 @@ unsigned int x_cs_info_level;    /* GLOBAL */
 unsigned int x_cs_verbose_level; /* GLOBAL */
 unsigned int x_cs_err_delay_ms;  /* GLOBAL */
 
+/* 断网后每次 UDP 写都会得到 ENETUNREACH。同一轮只保留第一条，避免刷屏。 */
+static int x_netunreach_errno;
+static int x_netunreach_suppressed;
+
+static bool
+is_link_netunreach(int err)
+{
+#ifdef _WIN32
+    return err == WSAENETUNREACH || err == WSAENETDOWN || err == WSAEHOSTUNREACH;
+#else
+    return err == ENETUNREACH || err == ENETDOWN || err == EHOSTUNREACH;
+#endif
+}
+
+static void
+flush_netunreach_suppressed(void)
+{
+    if (x_netunreach_suppressed > 0)
+    {
+        msg(M_INFO | M_NOMUTE, "NOTE: %d similar network unreachable message(s) suppressed",
+            x_netunreach_suppressed);
+    }
+    x_netunreach_errno = 0;
+    x_netunreach_suppressed = 0;
+}
+
 void
 reset_check_status(void)
 {
@@ -644,6 +670,29 @@ x_check_status(ssize_t status, const char *description, struct link_socket *sock
 
     msg(x_cs_verbose_level, "%s %s returned %zd",
         sock ? proto2ascii(sock->info.proto, sock->info.af, true) : "", description, status);
+
+    /* 只合并链路套接字上的连续不可达。TUN 读写成功不能把计数清掉，否则断网时仍会一行行刷。 */
+    if (sock)
+    {
+        if (status >= 0)
+        {
+            flush_netunreach_suppressed();
+        }
+        else if (is_link_netunreach(my_errno))
+        {
+            if (my_errno == x_netunreach_errno)
+            {
+                x_netunreach_suppressed++;
+                return;
+            }
+            flush_netunreach_suppressed();
+            x_netunreach_errno = my_errno;
+        }
+        else
+        {
+            flush_netunreach_suppressed();
+        }
+    }
 
     if (status < 0)
     {

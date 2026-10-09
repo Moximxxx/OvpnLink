@@ -597,6 +597,10 @@ struct Index {
   }
 
   private async startConnectionAsync(): Promise<void> {
+    if (this.configName.length === 0 || this.configFilePath.length === 0) {
+      hilog.info(DOMAIN, TAG, 'startConnection: no config selected');
+      return;
+    }
     this.sessionEpoch++;
     try {
       hilog.info(DOMAIN, TAG, `Starting OpenVPN for config: ${this.configName}`);
@@ -832,7 +836,7 @@ struct Index {
       this.onEchoMessage(msg.substring(5));
       return;
     }
-    /* 重新连接的 SIGHUP 会再次要密码。auth 消息若被较晚的状态盖掉，这里仍能弹出认证框。 */
+    /* 重新连接不弹认证框。若 SIGHUP 后核心仍再要一次密码，用本次会话里的凭据静默送回。 */
     if (msg === 'AUTH_REQUEST') {
       this.onExtAuth(msg);
     }
@@ -848,6 +852,7 @@ struct Index {
       this.persistHadConnected = false;
       if (this.appSettings.persistentConn === PersistentConn.DISABLED) {
         this.configName = '';
+        this.configFilePath = '';
         this.selectedConfigIndex = -1;
         hilog.info(DOMAIN, TAG, 'persistent-conn disabled: cleared config selection');
       } else if (canPersist) {
@@ -1475,14 +1480,14 @@ struct Index {
     try {
       if (this.isConnected || this.isConnecting) {
         hilog.info(DOMAIN, TAG, 'Reconnect: SIGHUP via extension');
-        /* 未勾选保存密码时，这次重连要重新输入。清掉会话缓存，避免静默沿用上一次。 */
-        this.cachedUsername = '';
-        this.cachedPassword = '';
-        this.lastAuthPromptMs = 0;
+        /* 对齐原版：重新连接不区分是否保存密码，都不弹认证框。
+         * 本次连接已经输入过的账号密码留在会话里；保存密码只影响下一次全新连接。 */
         VpnIpc.publishToExt('reconnect');
         this.isConnecting = true;
         this.isConnected = false;
         this.statusText = '重新连接中...';
+      } else if (this.configName.length === 0) {
+        hilog.info(DOMAIN, TAG, 'Reconnect: no config selected');
       } else {
         hilog.info(DOMAIN, TAG, 'Reconnect: start new connection');
         this.startConnection();
@@ -1993,9 +1998,10 @@ struct Index {
             .width(100)
             .height(26)
             .fontSize(12)
-            .fontColor('#000000')
+            .fontColor(this.isConnected || this.isConnecting || this.configName.length > 0 ? '#000000' : '#808080')
             .backgroundColor('#e0e0e0')
             .margin({ left: 10 })
+            .enabled(this.isConnected || this.isConnecting || this.configName.length > 0)
             .onClick(() => this.onReconnect())
 
           Blank()

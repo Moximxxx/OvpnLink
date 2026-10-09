@@ -18,7 +18,7 @@
  */
 
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { common } from '@kit.AbilityKit';
+import { common, Want } from '@kit.AbilityKit';
 import { emitter } from '@kit.BasicServicesKit';
 import {
   SettingsStore,
@@ -35,6 +35,8 @@ import { AppWindows, SETTINGS_SAVED_EVENT } from '../common/AppWindows';
 
 const DOMAIN = 0x0001;
 const TAG = 'OpenVpnSettings';
+/** 关于页蓝字统一打开的网页 */
+const ABOUT_PAGE_URL: string = 'https://developer.huawei.com/consumer/cn/';
 
 /** 单选组选项 */
 interface RadioOption {
@@ -101,6 +103,23 @@ struct Settings {
 
   private closePage(): void {
     AppWindows.closeSettings();
+  }
+
+  /** 关于页蓝字：用系统浏览器打开固定网页 */
+  private openAboutInBrowser(): void {
+    const hostCtx = this.getUIContext().getHostContext();
+    if (hostCtx === undefined || hostCtx === null) {
+      return;
+    }
+    const context: common.UIAbilityContext = hostCtx as common.UIAbilityContext;
+    const want: Want = {
+      action: 'ohos.want.action.viewData',
+      entities: ['entity.system.browsable'],
+      uri: ABOUT_PAGE_URL
+    };
+    context.startAbility(want).catch((e: Error) => {
+      hilog.error(DOMAIN, TAG, 'openAboutInBrowser failed: %{public}s', JSON.stringify(e));
+    });
   }
 
   /** 清除全部已保存凭据（确认后执行，防止误操作） */
@@ -743,6 +762,9 @@ struct Settings {
               .fontColor('#0078d4')
               .width('100%')
               .margin({ top: 4 })
+              .onClick(() => {
+                this.openAboutInBrowser();
+              })
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
@@ -770,6 +792,9 @@ struct Settings {
             .fontSize(12)
             .fontColor('#0078d4')
             .width('100%')
+            .onClick(() => {
+              this.openAboutInBrowser();
+            })
         }
         .width('100%')
         .padding(14)

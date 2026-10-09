@@ -1011,9 +1011,9 @@ static void core_thread_run(void)
         argv[ac++] = (char *)"unix";                           /* Unix socket 模式 */
         argv[ac++] = (char *)"--management-client";
         argv[ac++] = (char *)"--management-query-passwords";  /* 允许通过 management 接口查询密码 */
-        argv[ac++] = (char *)"--auth-nocache";                /* 认证后立即清空凭据缓存：防止 auth_user_pass.defined
-                                                                 跨连接残留，导致下次连接跳过密码请求直接用旧凭据
-                                                                 （服务端不回 PUSH_REPLY → PUSH_REQUEST 循环超时） */
+        /* 不注入 --auth-nocache。原版重新连接只发 SIGHUP，凭据留在本次进程里，
+         * 无论是否保存密码都不再向管理接口要账号。新的一次连接仍由 ovpn_start
+         * 里的 ssl_purge_auth 清掉跨 main() 残留，避免换配置时跳过认证框。 */
 
         /* CLI 无头模式凭据文件：--auth-user-pass <file>（两行：用户名/密码）。
          * OpenVPN 初始化时直接读文件 → auth_user_pass.defined=true → 不弹密码请求，
@@ -1028,8 +1028,9 @@ static void core_thread_run(void)
         argv[ac++] = (char *)"--connect-timeout";
         argv[ac++] = (char *)"10";                             /* TCP connect 10 秒超时（默认 120s 太久，
                                                                   服务器不可达时会长时间无反馈） */
-        argv[ac++] = (char *)"--verb";
-        argv[ac++] = (char *)"4";                              /* 日志级别（Windows 同款可见性） */
+        /* 不在命令行注入 --verb。OpenVPN 按出现顺序解析，写在 --config 后面会覆盖
+         * 配置文件里的 verb。文件有 verb n 时用该级别；没有时用源码默认 1。
+         * 级别只在本次进程启动时生效，已连接期间改文件要断开再连。 */
 
         /* 非「使用配置文件」时，由管理接口在每条远端上回答代理，而不是把用户名拼进启动参数。 */
         prepare_socks_auth_file();

@@ -173,6 +173,45 @@ export function defaultSettings(): VpnSettings {
   };
 }
 
+/** 字段都是基本类型，浅拷贝即可。选项页必须改副本，取消才不会写进缓存。 */
+export function cloneSettings(src: VpnSettings): VpnSettings {
+  const copy: VpnSettings = {
+    language: src.language,
+    bootStart: src.bootStart,
+    appendLog: src.appendLog,
+    showScriptWin: src.showScriptWin,
+    silentConn: src.silentConn,
+    useInteractiveService: src.useInteractiveService,
+    showNotification: src.showNotification,
+    persistentConn: src.persistentConn,
+    enablePrelogin: src.enablePrelogin,
+    autoRestart: src.autoRestart,
+    otpCombine: src.otpCombine,
+    proxyMode: src.proxyMode,
+    proxySubType: src.proxySubType,
+    proxyServer: src.proxyServer,
+    proxyPort: src.proxyPort,
+    proxyHttpServer: src.proxyHttpServer,
+    proxyHttpPort: src.proxyHttpPort,
+    proxySocksServer: src.proxySocksServer,
+    proxySocksPort: src.proxySocksPort,
+    proxyUsername: src.proxyUsername,
+    proxyPassword: src.proxyPassword,
+    configDir: src.configDir,
+    configExt: src.configExt,
+    logDir: src.logDir,
+    preconnectTimeout: src.preconnectTimeout,
+    connectScriptTimeout: src.connectScriptTimeout,
+    disconnectScriptTimeout: src.disconnectScriptTimeout,
+    mgmtPortOffset: src.mgmtPortOffset,
+    menuView: src.menuView,
+    messageDisplay: src.messageDisplay,
+    repeatMsgMuteHours: src.repeatMsgMuteHours,
+    lastConfigName: src.lastConfigName
+  };
+  return copy;
+}
+
 /**
  * 设置存储单例（Preferences 封装）
  */
@@ -260,17 +299,18 @@ export class SettingsStore {
     return s;
   }
 
-  /** 读取全部设置 */
+  /** 读取全部设置。返回副本，调用方改字段不会直接改缓存。 */
   public async get(): Promise<VpnSettings> {
     if (!this.cached) {
       this.cached = await this.load();
     }
-    return this.cached;
+    return cloneSettings(this.cached);
   }
 
-  /** 保存全部设置 */
+  /** 保存全部设置。只有选项页点「确定」以及连接时记录上次配置会走到这里。 */
   public async save(s: VpnSettings): Promise<void> {
-    this.cached = s;
+    const stored: VpnSettings = cloneSettings(s);
+    this.cached = stored;
     if (!this.prefs) {
       return;
     }
