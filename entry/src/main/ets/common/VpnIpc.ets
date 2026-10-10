@@ -14,9 +14,9 @@ const DOMAIN: number = 0x0001;
 const TAG: string = 'VpnIpc';
 const LOG_PATH: string = '/data/storage/el2/base/cache/vpnext.log';
 
-export const VPN_EVENT_TO_UI: string = 'com.example.openvpnnext.VPN_TO_UI';
-export const VPN_EVENT_TO_EXT: string = 'com.example.openvpnnext.VPN_TO_EXT';
-export const VPN_BUNDLE_NAME: string = 'com.example.openvpnnext';
+export const VPN_EVENT_TO_UI: string = 'com.practical.opensource.OvpnLink.VPN_TO_UI';
+export const VPN_EVENT_TO_EXT: string = 'com.practical.opensource.OvpnLink.VPN_TO_EXT';
+export const VPN_BUNDLE_NAME: string = 'com.practical.opensource.OvpnLink';
 export const VPN_EXT_ABILITY: string = 'VpnExtAbility';
 export const PENDING_CONNECT_FILE: string = 'vpn_pending_connect.json';
 const UI_LAST_EVENT_PATH: string = '/data/storage/el2/base/cache/vpn_ui_last.json';

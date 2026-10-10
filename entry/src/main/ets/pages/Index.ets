@@ -320,7 +320,7 @@ struct Index {
         /* FR-4.18-12 帮助：对齐原版 openvpn --help（独立命令） */
         const help: string = `${this.versionText}\n` +
           'OvpnLink\n' +
-          '用法：aa start -b com.example.openvpnnext -a EntryAbility --ps action <命令>\n' +
+          '用法：aa start -b com.practical.opensource.OvpnLink -a EntryAbility --ps action <命令>\n' +
           '命令列表：\n' +
           '  connect <profile>   连接指定配置（可加 --ps username/password 或 --ps authfile <路径>）\n' +
           '  disconnect          断开当前连接\n' +

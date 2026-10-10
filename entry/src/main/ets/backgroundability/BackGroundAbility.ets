@@ -9,7 +9,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'BackGroundAbility';
-const BUNDLE: string = 'com.example.openvpnnext';
+const BUNDLE: string = 'com.practical.opensource.OvpnLink';
 const TRAY_EXIT_EVENT: string = 'BackgroundAbility_onPrepareToTerminate_event';
 const ENTRY_EXIT_EVENT: string = 'OvpnLink_exit_background';
 

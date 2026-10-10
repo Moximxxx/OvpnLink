@@ -14,7 +14,7 @@ import { EXIT_CONFIRM_EVENT } from '../common/AppWindows';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'TrayKeepAlive';
-const BUNDLE: string = 'com.example.openvpnnext';
+const BUNDLE: string = 'com.practical.opensource.OvpnLink';
 /** 后台进程即将销毁。托盘/Dock 退出时由 BackGroundAbility 发出。 */
 const TRAY_EXIT_EVENT: string = 'BackgroundAbility_onPrepareToTerminate_event';
 /** 主进程确认退出后，通知后台进程自己结束。 */

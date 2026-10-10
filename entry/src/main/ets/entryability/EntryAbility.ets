@@ -16,7 +16,7 @@ const CLI_COMMAND_EVENT: number = 0x10001;
  * CLI 命令路由（对齐原版 openvpn-gui 的命令行/窗口消息机制）：
  *
  * 原版：openvpn-gui.exe --command connect <profile> → WM_COPYDATA → 常驻实例执行
- * 鸿蒙：hdc shell aa start -b com.example.openvpnnext -a EntryAbility \
+ * 鸿蒙：hdc shell aa start -b com.practical.opensource.OvpnLink -a EntryAbility \
  *         --ps action connect --ps profile <name> --ps authfile <path> --ps headless 1
  *       → onCreate（冷启动）/ onNewWant（已运行）解析 want.parameters
  *       → 存入 AppStorage，Index.ets 启动完成后执行
