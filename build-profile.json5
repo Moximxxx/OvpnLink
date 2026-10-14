@@ -5,13 +5,13 @@
         "name": "default",
         "type": "HarmonyOS",
         "material": {
-          "storeFile": "E:/deke_ws/project/OpenVPNNext/ovpnlink/debug.p12",
-          "storePassword": "0000001A04AAA23620A066985E28A27D44597871CA6E8578FF32266553D647FD50A6FA4811DFB5615748",
-          "keyAlias": "debug_new",
-          "keyPassword": "0000001A0E5EA424DD6BDE21D6446806D7F4A9E3CE0987274F58D922DA01CCFBDB3EC4ED529CA97EA482",
+          "certpath": "C:\\Users\\EDY\\.ohos\\config\\default_ovpnlink_-X2szkZJOGhLqRgaos4fi_Uhe-O496211cB_sbGJF1Y=.cer",
+          "keyAlias": "debugKey",
+          "keyPassword": "0000001AD69AE8213166D05A104BFEFA02FD52176E610ED5F4D852803C1A7189DD36BEC1AA56199FD2F0",
+          "profile": "C:\\Users\\EDY\\.ohos\\config\\default_ovpnlink_-X2szkZJOGhLqRgaos4fi_Uhe-O496211cB_sbGJF1Y=.p7b",
           "signAlg": "SHA256withECDSA",
-          "profile": "E:/deke_ws/project/OpenVPNNext/ovpnlink/OvpnLinkDebug.p7b",
-          "certpath": "E:/deke_ws/project/OpenVPNNext/ovpnlink/Open source debug 2026.cer"
+          "storeFile": "C:\\Users\\EDY\\.ohos\\config\\default_ovpnlink_-X2szkZJOGhLqRgaos4fi_Uhe-O496211cB_sbGJF1Y=.p12",
+          "storePassword": "0000001A0E2AEEB52DD7A177FFDC4C282921DF2DD25489377C54AAAB4D2AA4D7372B11B899177FA3782A"
         }
       }
     ],

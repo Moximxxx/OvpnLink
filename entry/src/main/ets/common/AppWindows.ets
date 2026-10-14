@@ -21,11 +21,69 @@ export const EXIT_CONFIRM_EVENT: number = 0x10004;
 
 export class AppWindows {
   private static stage: window.WindowStage | null = null;
+  private static mainNeedsCenter: boolean = false;
   private static settingsChain: Promise<void> = Promise.resolve();
   private static importChain: Promise<void> = Promise.resolve();
+  /** 最近一次要求的隐私模式。异步设置完成前若又切换，以最后一次为准。 */
+  private static privacyWanted: boolean = false;
+  private static privacyChain: Promise<void> = Promise.resolve();
 
   public static bind(stage: window.WindowStage): void {
     AppWindows.stage = stage;
+  }
+
+  /** 主窗口被收起。下次再显示时重新居中，避免系统把上次的左上角位置带回来。 */
+  public static markMainHidden(): void {
+    AppWindows.mainNeedsCenter = true;
+  }
+
+  /** 冷启动或再次打开后，把主窗口移到当前屏幕正中。 */
+  public static centerMain(): Promise<void> {
+    const main: window.Window | null = AppWindows.mainWindow();
+    if (main === null) {
+      return Promise.resolve();
+    }
+    return AppWindows.centerOnScreen(main);
+  }
+
+  /** 仅在窗口曾被收起后再打开时居中。已经在前台切换焦点时不动。 */
+  public static centerMainIfReopened(): Promise<void> {
+    if (!AppWindows.mainNeedsCenter) {
+      return Promise.resolve();
+    }
+    AppWindows.mainNeedsCenter = false;
+    return AppWindows.centerMain();
+  }
+
+  /**
+   * 主窗口隐私模式。开启后该窗口无法被截屏或录屏。
+   * 认证框显示密码时开启，关闭认证框后取消。必须作用在主窗口上：
+   * getLastWindow 在设置或导入子窗口打开时拿到的不是主界面。
+   */
+  public static setMainPrivacyMode(enabled: boolean): void {
+    AppWindows.privacyWanted = enabled;
+    const run: Promise<void> = AppWindows.privacyChain.then(() => {
+      if (AppWindows.privacyWanted !== enabled) {
+        return;
+      }
+      return AppWindows.applyMainPrivacyMode(enabled);
+    });
+    AppWindows.privacyChain = run.catch(() => {
+    });
+  }
+
+  private static async applyMainPrivacyMode(enabled: boolean): Promise<void> {
+    const main: window.Window | null = AppWindows.mainWindow();
+    if (main === null) {
+      hilog.error(DOMAIN, TAG, 'privacy mode: main window missing');
+      return;
+    }
+    try {
+      await main.setWindowPrivacyMode(enabled);
+      hilog.info(DOMAIN, TAG, 'privacy mode %{public}s', enabled ? 'on' : 'off');
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'setWindowPrivacyMode: %{public}s', JSON.stringify(err));
+    }
   }
 
   /** 主窗口。设置子窗口打开后，getLastWindow 可能拿到的是设置窗口。 */
@@ -56,60 +114,144 @@ export class AppWindows {
       hilog.error(DOMAIN, TAG, 'window stage missing');
       return;
     }
-    let sub: window.Window | null = AppWindows.find(SETTINGS_NAME);
-    if (sub === null) {
-      sub = await stage.createSubWindow(SETTINGS_NAME);
-      const size: window.Size = AppWindows.settingsSize();
-      await sub.resize(size.width, size.height);
+    const old: window.Window | null = AppWindows.find(SETTINGS_NAME);
+    if (old !== null) {
       try {
-        await sub.setWindowTitle('OvpnLink - 设置');
-      } catch (titleErr) {
-        hilog.warn(DOMAIN, TAG, 'setWindowTitle: %{public}s', JSON.stringify(titleErr));
+        await old.destroyWindow();
+      } catch (err) {
+        hilog.warn(DOMAIN, TAG, 'recreate settings: %{public}s', JSON.stringify(err));
       }
-      await sub.setUIContent('pages/Settings');
-      await sub.showWindow();
-      await AppWindows.centerSettings(size.width, size.height);
-    } else {
-      await sub.showWindow();
     }
+    const screen = display.getDefaultDisplaySync();
+    const placed: window.Rect = AppWindows.centeredRect(screen.width, screen.height);
+    const options: window.SubWindowOptions = {
+      title: 'OvpnLink',
+      decorEnabled: true,
+      maximizeSupported: true,
+      windowRect: placed
+    };
+    const created: window.Window = await stage.createSubWindowWithOptions(SETTINGS_NAME, options);
+    await created.resize(placed.width, placed.height);
+    try {
+      await created.setWindowLimits({
+        minWidth: 1400,
+        minHeight: 1200,
+        maxWidth: screen.width,
+        maxHeight: screen.height
+      });
+    } catch (limitErr) {
+      hilog.warn(DOMAIN, TAG, 'setWindowLimits: %{public}s', JSON.stringify(limitErr));
+    }
+    await created.setUIContent('pages/Settings');
+    await created.showWindow();
+    await AppWindows.showSettingsTitleBar(created);
+    await AppWindows.centerOnScreen(created);
     hilog.info(DOMAIN, TAG, 'settings window shown');
   }
 
-  /** Access Server 与 URL 导入共用。按屏幕放大，避免表单挤在一小块里。 */
+  /** 按最终宽高（含最小尺寸限制）计算相对当前屏幕左上角的居中矩形。 */
+  private static centeredRect(screenWidth: number, screenHeight: number): window.Rect {
+    const wanted: window.Size = AppWindows.settingsSize();
+    let width: number = wanted.width;
+    let height: number = wanted.height;
+    if (width < 1400) {
+      width = 1400;
+    }
+    if (height < 1300) {
+      height = 1300;
+    }
+    if (width > screenWidth) {
+      width = screenWidth;
+    }
+    if (height > screenHeight) {
+      height = screenHeight;
+    }
+    const left: number = Math.round((screenWidth - width) / 2);
+    const top: number = Math.round((screenHeight - height) / 2);
+    const rect: window.Rect = {
+      left: left,
+      top: top,
+      width: width,
+      height: height
+    };
+    return rect;
+  }
+
+  /** 窗口显示后按实际宽高再移一次，避免最小尺寸把窗口撑大后偏离中心。 */
+  private static async centerOnScreen(sub: window.Window): Promise<void> {
+    let screenW: number = 0;
+    let screenH: number = 0;
+    const fallback = display.getDefaultDisplaySync();
+    screenW = fallback.width;
+    screenH = fallback.height;
+    const main: window.Window | null = AppWindows.mainWindow();
+    if (main !== null) {
+      try {
+        const displayId: number | undefined = main.getWindowProperties().displayId;
+        if (displayId !== undefined) {
+          const current = display.getDisplayByIdSync(displayId);
+          screenW = current.width;
+          screenH = current.height;
+        }
+      } catch (ignored) {
+      }
+    }
+    const shown: window.Rect = sub.getWindowProperties().windowRect;
+    if (shown.width <= 0 || shown.height <= 0) {
+      return;
+    }
+    const x: number = Math.round((screenW - shown.width) / 2);
+    const y: number = Math.round((screenH - shown.height) / 2);
+    try {
+      await sub.moveWindowToGlobal(x, y);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'moveWindowToGlobal: %{public}s', JSON.stringify(err));
+    }
+  }
+
+  /** 系统标题栏：应用图标、OvpnLink，以及最大化、最小化、关闭。 */
+  private static async showSettingsTitleBar(sub: window.Window): Promise<void> {
+    try {
+      await sub.setWindowTitle('OvpnLink');
+    } catch (titleErr) {
+      hilog.warn(DOMAIN, TAG, 'setWindowTitle: %{public}s', JSON.stringify(titleErr));
+    }
+    try {
+      await sub.setWindowDecorVisible(true);
+    } catch (decorErr) {
+      hilog.warn(DOMAIN, TAG, 'setWindowDecorVisible: %{public}s', JSON.stringify(decorErr));
+    }
+    try {
+      await sub.setWindowTitleButtonVisible(true, true, true);
+    } catch (btnErr) {
+      hilog.warn(DOMAIN, TAG, 'setWindowTitleButtonVisible: %{public}s', JSON.stringify(btnErr));
+    }
+  }
+
+  /** Access Server 与 URL 导入共用。 */
   private static importSize(): window.Size {
+    const size: window.Size = { width: 1000, height: 700 };
+    return size;
+  }
+
+  /** 宽度够放下四列选项，高度贴住卡片和底部按钮，避免下面空一大块。 */
+  private static settingsSize(): window.Size {
     const screen = display.getDefaultDisplaySync();
-    let width: number = Math.round(screen.width * 0.52);
+    let width: number = Math.round(screen.width * 0.56);
     let height: number = Math.round(screen.height * 0.62);
     const maxW: number = Math.max(screen.width - 48, 1);
     const maxH: number = Math.max(screen.height - 48, 1);
     if (width < 960) {
       width = 960;
     }
-    if (height < 680) {
-      height = 680;
+    if (width > 1120) {
+      width = 1120;
     }
-    if (width > maxW) {
-      width = maxW;
+    if (height < 640) {
+      height = 640;
     }
-    if (height > maxH) {
-      height = maxH;
-    }
-    const size: window.Size = { width: width, height: height };
-    return size;
-  }
-
-  /** 按屏幕大小给出设置窗口尺寸，避免默认子窗口缩在角落。 */
-  private static settingsSize(): window.Size {
-    const screen = display.getDefaultDisplaySync();
-    let width: number = Math.round(screen.width * 0.72);
-    let height: number = Math.round(screen.height * 0.78);
-    const maxW: number = Math.max(screen.width - 48, 1);
-    const maxH: number = Math.max(screen.height - 48, 1);
-    if (width < 960) {
-      width = 960;
-    }
-    if (height < 680) {
-      height = 680;
+    if (height > 760) {
+      height = 760;
     }
     if (width > maxW) {
       width = maxW;
@@ -199,6 +341,16 @@ export class AppWindows {
     const size: window.Size = AppWindows.importSize();
     const width: number = size.width;
     const height: number = size.height;
+    try {
+      await sub.setWindowLimits({
+        minWidth: width,
+        minHeight: height,
+        maxWidth: width,
+        maxHeight: height
+      });
+    } catch (limitErr) {
+      hilog.warn(DOMAIN, TAG, 'import setWindowLimits: %{public}s', JSON.stringify(limitErr));
+    }
     await sub.resize(width, height);
     try {
       await sub.setWindowTitle('导入配置');
@@ -207,6 +359,7 @@ export class AppWindows {
     }
     await sub.setUIContent('pages/ImportProfile');
     await sub.showWindow();
+    await sub.resize(width, height);
     await AppWindows.moveToCenter(IMPORT_NAME, width, height);
   }
 

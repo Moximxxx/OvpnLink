@@ -26,6 +26,9 @@ void mgmt_client_set_bytecount_callback(void (*cb)(long long bytes_in, long long
 /* 设置连接状态回调（OpenVPN state on 推送） */
 void mgmt_client_set_state_callback(void (*cb)(const char *state, const char *detail));
 
+/* OpenVPN 推送 >PASSWORD:Verification Failed（先于下一次 Need 'Auth'） */
+void mgmt_client_set_auth_verify_failed_callback(void (*cb)(void));
+
 /* 设置日志推送回调（OpenVPN log on all 推送，格式 "level|line"） */
 void mgmt_client_set_log_callback(void (*cb)(const char *formatted));
 

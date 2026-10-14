@@ -109,6 +109,7 @@ export default class EntryAbility extends UIAbility {
     try {
       main.on('windowWillClose', (): Promise<boolean> => {
         AppStorage.setOrCreate('titleBarClose', true);
+        AppWindows.markMainHidden();
         this.context.hideAbility().then(() => {
           hilog.info(DOMAIN, TAG, 'title bar close: window hidden, process kept');
         }).catch((err: BusinessError) => {
@@ -150,6 +151,9 @@ export default class EntryAbility extends UIAbility {
     // Main window is created, set main page for this ability
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onWindowStageCreate');
     AppWindows.bind(windowStage);
+    AppWindows.centerMain().catch((err: Object) => {
+      hilog.warn(DOMAIN, TAG, 'center main: %{public}s', JSON.stringify(err));
+    });
 
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
@@ -157,6 +161,9 @@ export default class EntryAbility extends UIAbility {
         return;
       }
       hilog.info(DOMAIN, TAG, 'Succeeded in loading the content.');
+      AppWindows.centerMain().catch((centerErr: Object) => {
+        hilog.warn(DOMAIN, TAG, 'center main: %{public}s', JSON.stringify(centerErr));
+      });
       try {
         this.keepAliveOnClose(windowStage.getMainWindowSync());
       } catch (closeErr) {
@@ -189,8 +196,10 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
-    // Ability has brought to foreground
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onForeground');
+    AppWindows.centerMainIfReopened().catch((err: Object) => {
+      hilog.warn(DOMAIN, TAG, 'center main: %{public}s', JSON.stringify(err));
+    });
   }
 
   onBackground(): void {

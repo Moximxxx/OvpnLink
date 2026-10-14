@@ -56,6 +56,9 @@ static void (*g_bytecount_cb)(long long bytes_in, long long bytes_out) = NULL;
 /* 回调函数：连接状态更新（>STATE 推送） */
 static void (*g_state_cb)(const char *state, const char *detail) = NULL;
 
+/* >PASSWORD:Verification Failed（对齐 Windows GUI OnPassword） */
+static void (*g_auth_verify_failed_cb)(void) = NULL;
+
 /* 回调函数：日志行（>LOG 推送，log on all 机制）
  * 格式 "level|formatted_line"，level: 0=普通 1=错误 2=警告 */
 static void (*g_log_push_cb)(const char *formatted) = NULL;
@@ -82,6 +85,25 @@ static void mgmt_log(const char *fmt, ...)
         write(fd, buf, strlen(buf));
         write(fd, "\n", 1);
         close(fd);
+    }
+}
+
+/* >PASSWORD:Verification Failed: 'Auth' [...] — VPN 账号密码被拒 */
+static void parse_auth_verify_failed(const char *line)
+{
+    const char *prefix = ">PASSWORD:Verification Failed:";
+    if (strncmp(line, prefix, strlen(prefix)) != 0)
+    {
+        return;
+    }
+    if (strstr(line, "'Auth'") == NULL)
+    {
+        return;
+    }
+    mgmt_log("auth verification failed for Auth");
+    if (g_auth_verify_failed_cb)
+    {
+        g_auth_verify_failed_cb();
     }
 }
 
@@ -450,6 +472,8 @@ static void *server_thread_main(void *arg)
                 ovpn_reply_proxy_query(proxy_at + 7);
             }
 
+            parse_auth_verify_failed(line);
+
             /* 检查是否是密码请求 */
             const char *auth_type = parse_auth_type(line);
             if (auth_type)
@@ -686,6 +710,11 @@ void mgmt_client_set_bytecount_callback(void (*cb)(long long bytes_in, long long
 void mgmt_client_set_state_callback(void (*cb)(const char *state, const char *detail))
 {
     g_state_cb = cb;
+}
+
+void mgmt_client_set_auth_verify_failed_callback(void (*cb)(void))
+{
+    g_auth_verify_failed_cb = cb;
 }
 
 /* 设置日志推送回调 */

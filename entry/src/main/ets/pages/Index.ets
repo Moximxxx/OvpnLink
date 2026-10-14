@@ -62,8 +62,9 @@ struct Index {
   @State selectedConfigIndex: number = 0; // 当前选中的配置
 
   // 连接状态
-  @State statusText: string = '连接中';
+  @State @Watch('syncStatusColor') statusText: string = '连接中';
   @State logLines: LogLine[] = [];
+  @State statusColor: string = '#64bb5c';
   private logScroller: Scroller = new Scroller();
   /** 停在最后一行时，新日志继续滚到底。手动离开底部后保持当前位置。 */
   private logFollowTail: boolean = true;
@@ -76,7 +77,7 @@ struct Index {
 
   // 对话框
   @State showNoConfigDialog: boolean = false;
-  @State showAuthDialog: boolean = false;
+  @State @Watch('onAuthDialogVisibility') showAuthDialog: boolean = false;
   @State showExitDialog: boolean = false;
   @State authUsername: string = '';
   @State authPassword: string = '';
@@ -85,6 +86,9 @@ struct Index {
   @State authCaption: string = '';
   /** 已保存密码时，认证框底部的自动连接倒计时。0 表示不显示。 */
   @State authAutoSeconds: number = 0;
+  /** 凭证被拒后再次弹出认证框时的提示。对应原版 IDS_NFO_AUTH_PASS_RETRY。 */
+  @State authRetryHint: string = '';
+  @State authPasswordVisible: boolean = false;
 
   /* C 层 OpenVPN 是否在运行（定时查询，用于按钮权威状态） */
   @State @Watch('syncVpnActive') coreRunning: boolean = false;
@@ -100,6 +104,10 @@ struct Index {
   private lastEchoMs: number = 0;
   /** 同一次认证请求会从 auth 和 AUTH_REQUEST 各到一次，短时间内只处理一次。 */
   private lastAuthPromptMs: number = 0;
+  /** 本次连接里用户名密码被拒绝的次数。大于 0 时不再静默重发，重新弹出认证框。 */
+  private failedAuthAttempts: number = 0;
+  /** 同一次失败可能先到 Verification Failed 再到 RECONNECTING|auth-failure，去重计数。 */
+  private lastAuthFailureMs: number = 0;
   private cachedPassword: string = '';
   private authTimer: number = -1;
 
@@ -181,9 +189,15 @@ struct Index {
 
   aboutToDisappear(): void {
     this.stopAuthCountdown();
+    AppWindows.setMainPrivacyMode(false);
     this.stopUiPoll();
     VpnIpc.unsubscribe(this.uiSubscriber);
     this.uiSubscriber = null;
+  }
+
+  /** 认证框露出用户名和密码时禁止截屏、录屏，框关闭后恢复。 */
+  private onAuthDialogVisibility(): void {
+    AppWindows.setMainPrivacyMode(this.showAuthDialog);
   }
 
   /**
@@ -592,11 +606,11 @@ struct Index {
   /**
    * 启动 OpenVPN 连接：先拉起 VpnExtAbility，在扩展进程内创建 tun 并运行核心。
    */
-  private startConnection(): void {
-    this.startConnectionAsync();
+  private startConnection(preserveAuthSession: boolean = false): void {
+    this.startConnectionAsync(preserveAuthSession);
   }
 
-  private async startConnectionAsync(): Promise<void> {
+  private async startConnectionAsync(preserveAuthSession: boolean = false): Promise<void> {
     if (this.configName.length === 0 || this.configFilePath.length === 0) {
       hilog.info(DOMAIN, TAG, 'startConnection: no config selected');
       return;
@@ -611,14 +625,22 @@ struct Index {
       this.statusText = '连接中';
       this.coreRunning = true;
       this.assignedIp = '';
-      /* 新的一次界面连接重新弹出认证框。命令行已经放入的凭据保留。 */
-      if (this.cliUsername.length === 0) {
-        this.cachedUsername = '';
-        this.cachedPassword = '';
+      /* 新的一次界面连接重新弹出认证框。命令行已经放入的凭据保留。
+       * preserveAuthSession：认证失败核心已退出时只重启隧道，保留失败计数与重试提示。 */
+      if (!preserveAuthSession) {
+        if (this.cliUsername.length === 0) {
+          this.cachedUsername = '';
+          this.cachedPassword = '';
+        }
+        this.lastAuthPromptMs = 0;
+        this.failedAuthAttempts = 0;
+        this.lastAuthFailureMs = 0;
+        this.authRetryHint = '';
+        this.showAuthDialog = false;
+        this.stopAuthCountdown();
+      } else {
+        this.lastAuthPromptMs = 0;
       }
-      this.lastAuthPromptMs = 0;
-      this.showAuthDialog = false;
-      this.stopAuthCountdown();
 
       try {
         const stat = fs.statSync(this.configFilePath);
@@ -837,10 +859,26 @@ struct Index {
       return;
     }
     /* 重新连接不弹认证框。若 SIGHUP 后核心仍再要一次密码，用本次会话里的凭据静默送回。 */
+    if (msg === 'AUTH_VERIFY_FAILED') {
+      this.noteAuthFailure();
+      if (!this.authIsProxy && this.cliUsername.length === 0) {
+        this.showAuthRetry();
+      }
+      return;
+    }
     if (msg === 'AUTH_REQUEST') {
       this.onExtAuth(msg);
     }
     if (msg.includes('EXITED')) {
+      if (this.failedAuthAttempts > 0 && !this.userStopped && this.cliUsername.length === 0
+        && !this.authIsProxy) {
+        hilog.info(DOMAIN, TAG, 'core exited after auth-failure, restart for retry');
+        if (!this.showAuthDialog) {
+          this.showAuthRetry();
+        }
+        this.startConnection(true);
+        return;
+      }
       this.isConnected = false;
       this.isConnecting = false;
       this.coreRunning = false;
@@ -882,7 +920,7 @@ struct Index {
     promptAction.showDialog({
       title: 'OpenVPN',
       message: msg,
-      buttons: [{ text: '确定', color: '#007aff' }]
+      buttons: [{ text: '确定', color: '#0A59F7' }]
     }).catch((e: Object) => {
       hilog.warn(DOMAIN, TAG, 'echo dialog skipped: %{public}s', JSON.stringify(e));
     });
@@ -900,6 +938,7 @@ struct Index {
   }
 
   private onExtAuth(info: string): void {
+    this.authPasswordVisible = false;
     if (info === 'HTTP Proxy' || info === 'SOCKS Proxy') {
       this.stopAuthCountdown();
       this.authIsProxy = true;
@@ -907,6 +946,7 @@ struct Index {
       this.authUsername = '';
       this.authPassword = '';
       this.savePassword = false;
+      this.authRetryHint = '';
       this.showAuthDialog = true;
       this.showMainWindow();
       return;
@@ -917,10 +957,17 @@ struct Index {
     if (this.showAuthDialog) {
       return;
     }
+    /* 原版：RECONNECTING 且 message 为 auth-failure 后，下一次 Need 'Auth' 重新弹框，
+     * 不把刚才失败的密码再送回去，也不走已存密码的自动连接。 */
+    if (this.failedAuthAttempts > 0) {
+      this.lastAuthPromptMs = nowMs;
+      this.showAuthRetry();
+      return;
+    }
     /* auth 与 AUTH_REQUEST 会各到一次。对话框还开着时忽略；已经提交过的凭据要再送一次，
      * 否则重连后的第二次询问会停在管理接口上。 */
     if (nowMs - this.lastAuthPromptMs < 1500) {
-      if (this.cachedUsername !== '') {
+      if (this.cachedUsername !== '' && this.failedAuthAttempts === 0) {
         hilog.info(DOMAIN, TAG, 'Auth request within debounce, resend cached credentials');
         VpnIpc.publishToExt('sendAuth', '', this.cachedUsername, this.cachedPassword);
       }
@@ -934,8 +981,8 @@ struct Index {
       VpnIpc.publishToExt('sendAuth', '', this.cachedUsername, this.cachedPassword);
       return;
     }
-    /* 同一次连接里用户已经点过确定，后续重试静默再送，不再弹第二层框。 */
-    if (this.cachedUsername !== '') {
+    /* 同一次连接里用户已经点过确定，OpenVPN 可能再问一次；认证失败后必须弹框重试。 */
+    if (this.cachedUsername !== '' && this.failedAuthAttempts === 0) {
       hilog.info(DOMAIN, TAG, 'Resend credentials for this connection');
       VpnIpc.publishToExt('sendAuth', '', this.cachedUsername, this.cachedPassword);
       return;
@@ -946,6 +993,7 @@ struct Index {
       const keptPass: boolean = cred.password.length > 0;
       this.authPassword = keptPass ? cred.password : '';
       this.savePassword = keptPass;
+      this.authRetryHint = '';
       this.showAuthDialog = true;
       this.showMainWindow();
       if (keptPass) {
@@ -958,6 +1006,7 @@ struct Index {
       this.authUsername = '';
       this.authPassword = '';
       this.savePassword = false;
+      this.authRetryHint = '';
       this.stopAuthCountdown();
       this.showAuthDialog = true;
       this.showMainWindow();
@@ -992,6 +1041,8 @@ struct Index {
         this.showAuthDialog = false;
         hilog.info(DOMAIN, TAG, 'auth dialog closed on CONNECTED');
       }
+      this.failedAuthAttempts = 0;
+      this.authRetryHint = '';
     } else if (state === 'CONNECTING' || state === 'WAIT' || state === 'AUTH' || state === 'GET_CONFIG' || state === 'ASSIGN_IP') {
       this.isConnecting = true;
       this.isConnected = false;
@@ -1002,6 +1053,11 @@ struct Index {
       this.isConnected = false;
       this.statusText = '重新连接中...';
       notifyState = NotifyState.CONNECTING;
+      /* 原版 OnState：message 为 auth-failure 时 failed_auth_attempts++。
+       * 管理接口第三字段就是这个原因；AUTH_FAILED 在核心里也会记成 auth-failure。 */
+      if (detail.indexOf('auth-failure') >= 0 || detail.indexOf('auth-failed') >= 0) {
+        this.noteAuthFailure();
+      }
     } else if (state === 'EXITING') {
       this.isConnected = false;
       this.isConnecting = false;
@@ -1111,6 +1167,19 @@ struct Index {
     }, 32);
   }
 
+  private syncStatusColor(): void {
+    const text: string = this.statusText;
+    if (text.indexOf('失败') >= 0 || text.indexOf('错误') >= 0 || text.indexOf('警告') >= 0) {
+      this.statusColor = '#E84026';
+    } else if (text === '已连接') {
+      this.statusColor = '#64BB5C';
+    } else if (text.indexOf('连接') >= 0 || text.indexOf('断开中') >= 0) {
+      this.statusColor = '#0A59F7';
+    } else {
+      this.statusColor = '#C1C1C1';
+    }
+  }
+
   /* 日志颜色（参考 Windows OpenVPN GUI） */
   private logColor(level: number): string {
     if (level === 1) {
@@ -1212,8 +1281,9 @@ struct Index {
       const main: window.Window | null = AppWindows.mainWindow();
       const win: window.Window = main !== null ? main : await window.getLastWindow(context);
       await win.showWindow();
-      win.recover().catch(() => {
+      await win.recover().catch(() => {
       });
+      await AppWindows.centerMain();
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'showMainWindow: %{public}s', JSON.stringify(e));
     }
@@ -1364,6 +1434,34 @@ struct Index {
     this.authAutoSeconds = 0;
   }
 
+  /** 记录一次 VPN 用户名/密码认证失败（对齐 Windows failed_auth_attempts++）。 */
+  private noteAuthFailure(): void {
+    const nowMs: number = Date.now();
+    if (nowMs - this.lastAuthFailureMs < 800) {
+      return;
+    }
+    this.lastAuthFailureMs = nowMs;
+    this.failedAuthAttempts++;
+    hilog.info(DOMAIN, TAG, 'auth-failure, attempt=%{public}d', this.failedAuthAttempts);
+  }
+
+  /** 凭证被拒后重新弹出认证框。用户名和上次输入的密码留在框里，不自动提交。 */
+  private showAuthRetry(): void {
+    this.stopAuthCountdown();
+    this.authIsProxy = false;
+    this.authCaption = '';
+    this.authRetryHint = '错误的凭据。请重试...';
+    if (this.cachedUsername.length > 0) {
+      this.authUsername = this.cachedUsername;
+    }
+    if (this.cachedPassword.length > 0) {
+      this.authPassword = this.cachedPassword;
+    }
+    this.showAuthDialog = true;
+    this.showMainWindow();
+    hilog.info(DOMAIN, TAG, 'auth dialog reopened after auth-failure');
+  }
+
   /** 已保存密码时从 5 秒倒数，到 0 等同点确定。 */
   private startAuthCountdown(): void {
     this.stopAuthCountdown();
@@ -1385,6 +1483,9 @@ struct Index {
   /** 确定或倒计时结束：提交当前框里的账号密码，并按勾选情况保存。 */
   private submitAuth(): void {
     if (!this.showAuthDialog) {
+      return;
+    }
+    if (this.authPassword.length === 0) {
       return;
     }
     this.stopAuthCountdown();
@@ -1426,7 +1527,7 @@ struct Index {
         title: 'OpenVPN GUI',
         message: `请按「确定」删除 [${configName}] 连接配置文件的已存密码。`,
         buttons: [
-          { text: '确定', color: '#0078d4' },
+          { text: '确定', color: '#0A59F7' },
           { text: '取消', color: '#000000' }
         ]
       }).then((choice: promptAction.ShowDialogSuccessResponse) => {
@@ -1456,6 +1557,8 @@ struct Index {
       this.authIsProxy = false;
       this.cachedUsername = '';
       this.cachedPassword = '';
+      this.failedAuthAttempts = 0;
+      this.authRetryHint = '';
       this.stopVpnSession();
       this.isConnecting = false;
       this.isConnected = false;
@@ -1563,7 +1666,7 @@ struct Index {
       title: 'OpenVPN GUI',
       message: `名为'${configName}'的配置已存在。您想替换它吗？`,
       buttons: [
-        { text: '是', color: '#0078d4' },
+        { text: '是', color: '#0A59F7' },
         { text: '否', color: '#000000' }
       ]
     });
@@ -1588,8 +1691,19 @@ struct Index {
         return;
       }
 
+      /* 选择器把空格编成 %20。按编码后的路径打开会报 13900002（文件不存在）。 */
+      let openUri: string = srcUri;
+      try {
+        openUri = decodeURI(srcUri);
+      } catch (ignored) {
+        openUri = srcUri;
+      }
+      if (!this.fileExists(this.configDir)) {
+        fs.mkdirSync(this.configDir);
+      }
+
       /* 读源文件 → 写目标（pick uri 不能直接 fs.copy，需 open + read/write） */
-      const srcFile = fs.openSync(srcUri, fs.OpenMode.READ_ONLY);
+      const srcFile = fs.openSync(openUri, fs.OpenMode.READ_ONLY);
       const stat = fs.statSync(srcFile.fd);
       const buf = new ArrayBuffer(stat.size);
       fs.readSync(srcFile.fd, buf);
@@ -1620,41 +1734,31 @@ struct Index {
   @Builder
   NoConfigDialog() {
     Column() {
-      Row() {
-        Text('OvpnLink')
-          .fontSize(13)
-          .fontColor('#000000')
-          .fontWeight(FontWeight.Bold)
-          .padding({ left: 10 })
-      }
-      .width('100%')
-      .height(32)
-      .backgroundColor('#ffffff')
-      .border({ width: { bottom: 1 }, color: '#d0d7de' })
+      Text('OvpnLink')
+        .fontSize(20)
+        .fontWeight(FontWeight.Bold)
+        .fontColor('#E6000000')
+        .width('100%')
 
-      Column({ space: 12 }) {
-        Text('没有找到可读取的连接配置文件。')
-          .fontSize(13)
-          .fontColor('#000000')
-          .width('100%')
+      Text('没有找到可读取的连接配置文件。')
+        .fontSize(16)
+        .fontColor('#E6000000')
+        .width('100%')
+        .margin({ top: 16 })
 
-        Text(`请使用「导入配置文件...」菜单，或将配置文件复制到「${this.configDir}」。`)
-          .fontSize(13)
-          .fontColor('#000000')
-          .width('100%')
-          .lineHeight(20)
-      }
-      .width('100%')
-      .padding(20)
-      .alignItems(HorizontalAlign.Start)
+      Text(`请使用「导入配置文件...」菜单，或将配置文件复制到「${this.configDir}」。`)
+        .fontSize(16)
+        .fontColor('#99000000')
+        .width('100%')
+        .lineHeight(24)
+        .margin({ top: 8 })
 
-      Row({ space: 10 }) {
+      Row({ space: 12 }) {
         Button('创建配置目录')
-          .width(120)
-          .height(28)
-          .fontSize(12)
-          .fontColor('#ffffff')
-          .backgroundColor('#0969da')
+          .height(36)
+          .fontSize(16)
+          .fontColor('#0A59F7')
+          .backgroundColor(Color.Transparent)
           .onClick(() => {
             this.createConfigDirectory();
           })
@@ -1662,301 +1766,299 @@ struct Index {
         Blank()
 
         Button('确定')
-          .width(80)
-          .height(28)
-          .fontSize(12)
-          .fontColor('#000000')
-          .backgroundColor('#e0e0e0')
+          .width(96)
+          .height(36)
+          .fontSize(16)
+          .fontColor('#FFFFFF')
+          .backgroundColor('#0A59F7')
+          .borderRadius(18)
           .onClick(() => {
             this.showNoConfigDialog = false;
           })
       }
       .width('100%')
-      .padding({ left: 20, right: 20, bottom: 16 })
+      .margin({ top: 24 })
     }
-    .width(500)
-    .backgroundColor('#f0f0f0')
-    .border({ width: 1, color: '#808080' })
+    .width(460)
+    .padding(24)
+    .backgroundColor('#FFFFFF')
+    .borderRadius(16)
+    .shadow({ radius: 16, color: '#33000000', offsetX: 0, offsetY: 8 })
   }
 
   // ========== 退出确认（有活动连接时） ==========
   @Builder
   ExitDialog() {
     Column() {
-      Row() {
-        Image($r('app.media.openvpn'))
-          .width(16)
-          .height(16)
-          .margin({ right: 8 })
+      Text('Exit OvpnLink')
+        .fontSize(20)
+        .fontWeight(FontWeight.Bold)
+        .fontColor('#E6000000')
+        .width('100%')
 
-        Text('Exit OpenVPN')
-          .fontSize(12)
-          .fontColor('#000000')
-          .fontWeight(FontWeight.Medium)
-          .layoutWeight(1)
-
-        Text('×')
-          .width(28)
-          .height(28)
-          .fontSize(18)
-          .fontColor('#000000')
-          .textAlign(TextAlign.Center)
-          .onClick(() => {
-            this.cancelExit();
-          })
-      }
-      .width('100%')
-      .height(36)
-      .padding({ left: 12, right: 4 })
-      .backgroundColor('#f0f0f0')
-      .border({ width: { bottom: 1 }, color: '#d0d0d0' })
-
-      Column({ space: 16 }) {
-        Text('当前还有活动的连接，您若退出 OpenVPN GUI 该连接将被中断。')
-          .fontSize(13)
-          .fontColor('#000000')
-          .width('100%')
-          .lineHeight(20)
-
-        Text('您确定要退出吗？')
-          .fontSize(13)
-          .fontColor('#000000')
-          .width('100%')
-      }
-      .width('100%')
-      .padding({ left: 24, right: 24, top: 22, bottom: 8 })
-      .alignItems(HorizontalAlign.Start)
+      Text('当前还有活动的连接，您若退出 OpenVPN GUI 该连接将被中断。您确定要退出吗？')
+        .fontSize(16)
+        .fontColor('#E6000000')
+        .width('100%')
+        .lineHeight(24)
+        .margin({ top: 12 })
 
       Row({ space: 12 }) {
-        Button('是')
-          .width(88)
-          .height(28)
-          .fontSize(13)
-          .fontColor('#000000')
-          .backgroundColor('#e1e1e1')
-          .border({ width: 1, color: '#0078d4' })
-          .onClick(() => {
-            this.confirmExit();
-          })
+        Blank()
 
         Button('否')
           .width(88)
-          .height(28)
-          .fontSize(13)
-          .fontColor('#000000')
-          .backgroundColor('#e1e1e1')
+          .height(36)
+          .fontSize(16)
+          .fontColor('#0A59F7')
+          .backgroundColor(Color.Transparent)
           .onClick(() => {
             this.cancelExit();
           })
+
+        Button('是')
+          .width(88)
+          .height(36)
+          .fontSize(16)
+          .fontColor('#FFFFFF')
+          .backgroundColor('#0A59F7')
+          .borderRadius(18)
+          .onClick(() => {
+            this.confirmExit();
+          })
       }
       .width('100%')
-      .padding({ left: 24, right: 16, top: 8, bottom: 16 })
-      .justifyContent(FlexAlign.End)
+      .margin({ top: 24 })
     }
-    .width(460)
-    .backgroundColor('#f0f0f0')
-    .border({ width: 1, color: '#808080' })
-    .shadow({ radius: 8, color: '#40000000', offsetX: 0, offsetY: 4 })
+    .width(420)
+    .padding(24)
+    .backgroundColor('#FFFFFF')
+    .borderRadius(16)
+    .shadow({ radius: 16, color: '#33000000', offsetX: 0, offsetY: 8 })
   }
 
   // ========== 认证对话框 ==========
   @Builder
   AuthDialog() {
-    Column() {
-      // 标题栏（Windows 风格）
+    Column({space:24}) {
+
       Row() {
-        Image($r('app.media.openvpn'))
-          .width(16)
-          .height(16)
-          .margin({ right: 8 })
+        Row(){
+          Image($r('app.media.openvpn'))
+            .width(24)
+            .height(24)
+            .margin({ right: 12 })
+            .objectFit(ImageFit.Contain)
 
-        Text(this.authIsProxy ? this.authCaption : this.configName)
-          .fontSize(12)
-          .fontColor('#000000')
-          .fontWeight(FontWeight.Medium)
-          .layoutWeight(1)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text('OvpnLink')
+            .fontSize(16)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#E6000000')
+        }
+        Row(){
+          Image($r('app.media.Close_Btn'))
+            .height(24)
+            .width(24)
+            .onClick(()=>{
+              this.cancelAuth()
+            })
+        }.height('100%')
+      }
+      .width('100%')
+      .height(40)
+      .alignItems(VerticalAlign.Center)
+      .justifyContent(FlexAlign.SpaceBetween)
 
-        Text('×')
-          .width(28)
-          .height(28)
-          .fontSize(18)
-          .fontColor('#000000')
-          .textAlign(TextAlign.Center)
+      Text(this.authIsProxy ? this.authCaption : '身份验证')
+        .fontSize(24)
+        .fontWeight(FontWeight.Bold)
+        .fontColor('rgba(0, 0, 0, 0.9)')
+        .width('100%')
+      Column({space:9}){
+        Text('用户名')
+          .fontSize(16)
+          .fontColor('rgba(0, 0, 0, 0.9)')
+          .width('100%')
+          .fontWeight(FontWeight.Normal)
+
+        TextInput({ text: this.authUsername, placeholder: '请输入用户名' })
+          .width('100%')
+          .height(40)
+          .fontSize(16)
+          .backgroundColor('rgba(0, 0, 0, 0.05)')
+          .placeholderColor('#99000000')
+          .borderRadius(8)
+          .margin({ top: 8 })
+          .onChange((value: string) => {
+            this.authUsername = value;
+          })
+      }.width('100%')
+
+      Column({space:9}) {
+        Text('密码')
+          .fontSize(16)
+          .fontColor('rgba(0, 0, 0, 0.9)')
+          .width('100%')
+          .fontWeight(FontWeight.Normal)
+
+        TextInput({ text: this.authPassword, placeholder: '请输入密码' })
+          .width('100%')
+          .height(40)
+          .fontSize(16)
+          .type(this.authPasswordVisible ? InputType.Normal : InputType.Password)
+          .backgroundColor('rgba(0, 0, 0, 0.05)')
+          .placeholderColor('rgba(0, 0, 0, 0.6)')
+          .onChange((value: string) => {
+            this.authPassword = value;
+          })
+          .borderRadius(8)
+
+        if (this.appSettings.otpCombine && !this.authIsProxy) {
+          Text('OTP 已启用：请在密码后直接输入动态口令（密码+OTP）')
+            .fontSize(14)
+            .fontColor('rgba(0, 0, 0, 0.6)')
+            .width('100%')
+            .margin({ top: 3 })
+        }
+      }
+
+      if (!this.authIsProxy) {
+        Row() {
+          Checkbox({ name: 'save' })
+            .shape(CheckBoxShape.ROUNDED_SQUARE)
+            .select(this.savePassword)
+            .width(20)
+            .height(20)
+            .onChange((value: boolean) => {
+              this.savePassword = value;
+              if (!value) {
+                this.stopAuthCountdown();
+              }
+            })
+
+          Text('保存密码')
+            .fontSize(16)
+            .fontColor('rgba(0, 0, 0, 0.9)')
+            .margin({ left: 14 })
+        }
+        .width('100%')
+
+      }
+
+      Row() {
+        if (this.authRetryHint.length > 0) {
+          Text(this.authRetryHint)
+            .fontSize(16)
+            .fontColor('#E84026')
+            .fontWeight(FontWeight.Normal)
+            .layoutWeight(1)
+        } else if (this.authAutoSeconds > 0) {
+          Text(`在${this.authAutoSeconds}秒后自动连接...`)
+            .fontSize(16)
+            .fontColor('rgba(0, 0, 0, 0.9)')
+            .fontWeight(FontWeight.Normal)
+            .layoutWeight(1)
+        } else {
+          Blank()
+        }
+
+        Button('取消')
+          .width(120)
+          .height(40)
+          .fontSize(16)
+          .fontColor('rgba(10, 89, 247, 1)')
+          .backgroundColor('rgba(0, 0, 0, 0.05)')
           .onClick(() => {
             this.cancelAuth();
           })
+          .borderRadius(8)
+
+        Button('确定')
+          .width(120)
+          .height(40)
+          .fontSize(16)
+          .fontColor(this.authPassword.length > 0 ? '#FFFFFF' : 'rgba(0, 0, 0, 0.4)')
+          .backgroundColor(this.authPassword.length > 0 ? 'rgba(10, 89, 247, 1)' : 'rgba(0, 0, 0, 0.05)')
+          .enabled(this.authPassword.length > 0)
+          .borderRadius(18)
+          .margin({ left: 8 })
+          .onClick(() => {
+            this.submitAuth();
+          })
+          .borderRadius(8)
       }
       .width('100%')
-      .height(36)
-      .padding({ left: 12, right: 4 })
-      .backgroundColor('#f0f0f0')
-      .border({ width: { bottom: 1 }, color: '#d0d0d0' })
-
-      // 表单内容
-      Column({ space: 14 }) {
-        Row() {
-          Text('用户名:')
-            .width(80)
-            .fontSize(13)
-            .fontColor('#000000')
-
-          TextInput({ text: this.authUsername, placeholder: '请输入用户名' })
-            .layoutWeight(1)
-            .height(32)
-            .fontSize(13)
-            .backgroundColor('#ffffff')
-            .border({ width: 1, color: '#7f9db9' })
-            .onChange((value: string) => {
-              this.authUsername = value;
-            })
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-
-        Row() {
-          Text('密码:')
-            .width(80)
-            .fontSize(13)
-            .fontColor('#000000')
-
-          TextInput({ text: this.authPassword, placeholder: '请输入密码' })
-            .layoutWeight(1)
-            .height(32)
-            .fontSize(13)
-            .type(InputType.Password)
-            .backgroundColor('#ffffff')
-            .border({ width: 1, color: '#7f9db9' })
-            .onChange((value: string) => {
-              this.authPassword = value;
-            })
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-
-        /* OTP 结合提示（对齐原版 auth_pass_concat_otp：密码框输入 "密码+OTP"） */
-        if (this.appSettings.otpCombine) {
-          Text('OTP 已启用：请在密码后直接输入动态口令（密码+OTP）')
-            .fontSize(11)
-            .fontColor('#57606a')
-            .width('100%')
-            .padding({ left: 80 })
-        }
-
-        if (!this.authIsProxy) {
-          Row() {
-            Checkbox({ name: 'save' })
-              .select(this.savePassword)
-              .width(16)
-              .height(16)
-              .margin({ right: 6 })
-              .onChange((value: boolean) => {
-                this.savePassword = value;
-                if (!value) {
-                  this.stopAuthCountdown();
-                }
-              })
-
-            Text('保存密码')
-              .fontSize(12)
-              .fontColor('#000000')
-          }
-          .width('100%')
-          .padding({ left: 80 })
-        }
-
-        Row({ space: 12 }) {
-          Button('确定')
-            .width(90)
-            .height(30)
-            .fontSize(13)
-            .backgroundColor('#e1e1e1')
-            .fontColor('#000000')
-            .onClick(() => {
-              this.submitAuth();
-            })
-
-          Button('取消')
-            .width(90)
-            .height(30)
-            .fontSize(13)
-            .backgroundColor('#e1e1e1')
-            .fontColor('#000000')
-            .onClick(() => {
-              this.cancelAuth();
-            })
-        }
-        .width('100%')
-        .justifyContent(FlexAlign.End)
-
-        if (this.authAutoSeconds > 0) {
-          Text(`在 ${this.authAutoSeconds} 秒后自动连接...`)
-            .fontSize(12)
-            .fontColor('#000000')
-            .width('100%')
-            .margin({ top: 4 })
-        }
-      }
-      .width('100%')
-      .padding({ left: 16, right: 16, top: 18, bottom: 18 })
-      .backgroundColor('#f5f5f5')
+      .alignItems(VerticalAlign.Center)
     }
-    .width(420)
-    .backgroundColor('#ffffff')
-    .border({ width: 1, color: '#808080' })
-    .borderRadius(4)
-    .shadow({ radius: 8, color: '#40000000', offsetX: 0, offsetY: 4 })
+    .width(470)
+    .padding({ left: 22, right: 22, top: 16, bottom: 16 })
+    .backgroundColor('#FFFFFF')
+    .borderRadius(16)
+    .shadow({ radius: 16, color: '#33000000', offsetX: 0, offsetY: 8 })
   }
 
   // ========== 连接窗口 ==========
   @Builder
   ConnectionWindow() {
-    Column() {
-      // 配置名。切换、编辑、导入、设置都在托盘菜单里。
-      Row() {
-        Text('配置文件:')
-          .fontSize(12)
-          .fontColor('#000000')
-          .margin({ right: 6 })
+    Column({space:16}) {
 
-        Text(this.configName)
-          .fontSize(12)
-          .fontColor('#000000')
+      Row() {
+        Image($r('app.media.Doc_Text'))
+          .width(20)
+          .height(20)
+          .margin({ right: 10 })
+
+        Text(`配置文件：${this.configName}`)
+          .fontSize(16)
           .fontWeight(FontWeight.Medium)
+          .fontColor('#E6000000')
           .layoutWeight(1)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .width('100%')
-      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-      .backgroundColor('#ffffff')
-      .border({ width: { bottom: 1 }, color: '#d0d7de' })
+      .height(48)
+      .padding({ left: 16, right: 16 })
+      .border({ width: 1, color: 'rgba(0, 0, 0, 0.05)' })
+      .borderRadius(8)
 
-      Text(`当前状态: ${this.statusText}`)
-        .width('100%')
-        .fontSize(12)
-        .fontColor('#000000')
-        .padding({ left: 10, top: 6, bottom: 6 })
-        .backgroundColor('#f0f0f0')
-        .border({ width: { bottom: 1 }, color: '#d0d7de' })
+      Row() {
+        Column()
+          .width(17)
+          .height(17)
+          .backgroundColor(this.statusColor)
+          .borderRadius('50%')
+          .margin({ right: 14 })
+
+        Text(`当前状态：${this.statusText}`)
+          .fontSize(18)
+          .fontColor('#000000')
+          .fontWeight(FontWeight.Normal)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
 
       Scroll(this.logScroller) {
-        Column() {
+        Column({ space: 4 }) {
           ForEach(this.logLines, (line: LogLine) => {
             Text(line.text)
-              .fontSize(11)
-              .fontFamily('Courier New')
+              .fontSize(12)
+              .fontFamily('HarmonyOS Sans')
               .fontColor(this.logColor(line.level))
+              .fontWeight(FontWeight.Normal)
               .width('100%')
-              .padding({ left: 4, right: 4, top: 1, bottom: 1 })
           }, (line: LogLine, index: number) => `${index}`)
         }
         .alignItems(HorizontalAlign.Start)
+        .margin(20)
       }
+
       .width('100%')
+      .margin({left: 9, right: 9})
       .layoutWeight(1)
-      .backgroundColor('#ffffff')
+      .backgroundColor('rgba(10, 89, 247, 0.05)')
+      .border({ width: 1, color: 'rgba(0, 0, 0, 0.05)' })
+      .borderRadius(16)
       .scrollBar(BarState.On)
       .align(Alignment.TopStart)
       .onWillScroll((xOffset: number, yOffset: number, scrollState: ScrollState, scrollSource: ScrollSource) => {
@@ -1970,62 +2072,74 @@ struct Index {
         this.logUserScrolling = false;
       })
 
-      Column() {
-        Row() {
-          Text(`接收字节: ${this.formatBytes(this.bytesIn)} 发送字节: ${this.formatBytes(this.bytesOut)}`)
-            .fontSize(11)
-            .fontColor('#000000')
-            .layoutWeight(1)
+      Row() {
+        Text(`接收字节：${this.formatBytes(this.bytesIn)}`)
+          .fontSize(16)
+          .fontColor('#000000')
+          .fontWeight(FontWeight.Normal)
 
-          Text(this.versionText)
-            .fontSize(11)
-            .fontColor('#000000')
-        }
-        .width('100%')
-        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        Text(`发送字节：${this.formatBytes(this.bytesOut)}`)
+          .fontSize(16)
+          .fontColor('#000000')
+          .fontWeight(FontWeight.Normal)
+          .margin({ left: 70 })
 
-        Row() {
-          Button('断开连接')
-            .width(100)
-            .height(26)
-            .fontSize(12)
-            .fontColor(this.isConnected || this.isConnecting ? '#000000' : '#808080')
-            .backgroundColor('#e0e0e0')
-            .enabled(this.isConnected || this.isConnecting)
-            .onClick(() => this.onDisconnect())
+        Blank()
 
-          Button(this.isConnected || this.isConnecting ? '重新连接' : '连接')
-            .width(100)
-            .height(26)
-            .fontSize(12)
-            .fontColor(this.isConnected || this.isConnecting || this.configName.length > 0 ? '#000000' : '#808080')
-            .backgroundColor('#e0e0e0')
-            .margin({ left: 10 })
-            .enabled(this.isConnected || this.isConnecting || this.configName.length > 0)
-            .onClick(() => this.onReconnect())
-
-          Blank()
-
-          Button('隐藏')
-            .width(80)
-            .height(26)
-            .fontSize(12)
-            .fontColor('#000000')
-            .backgroundColor('#e0e0e0')
-            .onClick(() => {
-              this.hideWindow();
-            })
-        }
-        .width('100%')
-        .padding({ left: 10, right: 10, bottom: 8 })
+        Text(this.versionText)
+          .fontSize(16)
+          .fontColor('#000000')
+          .fontWeight(FontWeight.Normal)
       }
       .width('100%')
-      .backgroundColor('#f0f0f0')
-      .border({ width: { top: 1 }, color: '#d0d7de' })
+
+
+      Row() {
+        Button('断开连接')
+          .height(48)
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.isConnected || this.isConnecting ? '#000000' : '#66000000')
+          .backgroundColor('rgba(0, 0, 0, 0.05)')
+          .enabled(this.isConnected || this.isConnecting)
+          .onClick(() => this.onDisconnect())
+          .width(198)
+
+
+        Button(this.isConnected || this.isConnecting ? '重新连接' : '连接')
+          .height(48)
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.isConnected || this.isConnecting || this.configName.length > 0 ? '#0A59F7' : '#66000000')
+          .backgroundColor('rgba(0, 0, 0, 0.05)')
+          .margin({ left: 35 })
+          .enabled(this.isConnected || this.isConnecting || this.configName.length > 0)
+          .onClick(() => this.onReconnect())
+          .width(198)
+
+        Blank()
+
+        Button('隐藏')
+          .height(48)
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#000000')
+          .backgroundColor(Color.Transparent)
+          .borderColor('rgba(0, 0, 0, 0.05)')
+          .width(120)
+          .borderWidth(1)
+          .onClick(() => {
+            this.hideWindow();
+          })
+          .borderRadius(8)
+      }
+      .width('100%')
+      .margin({ top: 16 })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#ffffff')
+    .padding(15)
+    .backgroundColor('#FFFFFF')
   }
 
   build() {

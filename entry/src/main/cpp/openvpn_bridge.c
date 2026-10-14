@@ -398,10 +398,17 @@ static void on_state(const char *state, const char *detail)
     }
 }
 
+static void on_auth_verify_failed(void)
+{
+    debug_log("AUTH_VERIFY_FAILED");
+    emit_status("AUTH_VERIFY_FAILED");
+}
+
 void ovpn_set_state_callback(void (*cb)(const char *state, const char *detail))
 {
     g_state_cb = cb;
     mgmt_client_set_state_callback(on_state);
+    mgmt_client_set_auth_verify_failed_callback(on_auth_verify_failed);
 }
 
 /* 从 NAPI 层调用，发送认证信息 */
@@ -1039,6 +1046,10 @@ static void core_thread_run(void)
             argv[ac++] = (char *)"--management-query-proxy";
             debug_log("management-query-proxy enabled");
         }
+        /* 对齐 Windows GUI BuildCommandLine：认证失败 SIGUSR1 重试并再次 Need 'Auth'，
+         * 默认 auth-retry=none 会直接 SIGTERM/EXITING，界面无法二次弹框。 */
+        argv[ac++] = (char *)"--auth-retry";
+        argv[ac++] = (char *)"interact";
         argv[ac] = NULL;
         int argc = ac;
 

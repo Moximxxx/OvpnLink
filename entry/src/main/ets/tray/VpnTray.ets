@@ -44,9 +44,8 @@ export class VpnTray {
   private static linkState: TrayLinkState = 'idle';
   /** 0 自动（超过 25 个按子目录分组），1 扁平，2 始终按子目录分组。 */
   private static menuView: number = 0;
-  private static checkWhite: image.PixelMap | null = null;
-  private static checkBlack: image.PixelMap | null = null;
-  private static connectingMark: image.PixelMap | null = null;
+  private static menuIcons: Map<string, statusBarManager.StatusBarItemIcon> = new Map();
+  private static menuHeld: image.PixelMap[] = [];
 
   public static setHandler(handler: (cmd: TrayCommand) => void): void {
     VpnTray.handler = handler;
@@ -161,22 +160,45 @@ export class VpnTray {
     return `${action}${MENU_SEP}${name}`;
   }
 
-  private static subItem(title: string, code: string): statusBarManager.StatusBarSubMenuItem {
+  private static subItem(title: string, code: string, iconName: string): statusBarManager.StatusBarSubMenuItem {
     const item: statusBarManager.StatusBarSubMenuItem = {
       subTitle: title,
       menuCode: code,
       menuAction: VpnTray.actionOf()
     };
+    const icon: statusBarManager.StatusBarItemIcon | null = VpnTray.menuIcon(iconName);
+    if (icon !== null) {
+      const options: statusBarManager.StatusBarMenuItemOptions = { icon: icon };
+      item.options = options;
+    }
     return item;
   }
 
-  private static leaf(title: string, code: string): statusBarManager.StatusBarMenuItem {
+  private static leaf(title: string, code: string, iconName: string): statusBarManager.StatusBarMenuItem {
     const item: statusBarManager.StatusBarMenuItem = {
       title: title,
       menuCode: code,
       menuAction: VpnTray.actionOf()
     };
+    VpnTray.applyIcon(item, iconName);
     return item;
+  }
+
+  private static menuIcon(name: string): statusBarManager.StatusBarItemIcon | null {
+    const icon: statusBarManager.StatusBarItemIcon | undefined = VpnTray.menuIcons.get(name);
+    if (icon === undefined) {
+      return null;
+    }
+    return icon;
+  }
+
+  private static applyIcon(item: statusBarManager.StatusBarMenuItem, iconName: string): void {
+    const icon: statusBarManager.StatusBarItemIcon | null = VpnTray.menuIcon(iconName);
+    if (icon === null) {
+      return;
+    }
+    const options: statusBarManager.StatusBarMenuItemOptions = { icon: icon };
+    item.options = options;
   }
 
   private static stateOf(name: string): TrayLinkState {
@@ -186,39 +208,27 @@ export class VpnTray {
     return 'idle';
   }
 
-  private static markOf(state: TrayLinkState): statusBarManager.StatusBarMenuItemOptions | undefined {
-    if (state === 'connected' && VpnTray.checkWhite !== null && VpnTray.checkBlack !== null) {
-      const icon: statusBarManager.StatusBarItemIcon = { white: VpnTray.checkWhite, black: VpnTray.checkBlack };
-      const options: statusBarManager.StatusBarMenuItemOptions = { icon: icon };
-      return options;
-    }
-    if (state === 'connecting' && VpnTray.connectingMark !== null) {
-      const icon: statusBarManager.StatusBarItemIcon = { white: VpnTray.connectingMark, black: VpnTray.connectingMark };
-      const options: statusBarManager.StatusBarMenuItemOptions = { icon: icon };
-      return options;
-    }
-    return undefined;
+  /** 当前会话那一份用蓝色链接，其余用灰色链接。 */
+  private static profileIcon(name: string): string {
+    return VpnTray.stateOf(name) === 'idle' ? 'NO_Link' : 'Link';
   }
 
   private static configItem(name: string): statusBarManager.StatusBarMenuItem {
     const subs: statusBarManager.StatusBarSubMenuItem[] = [
-      VpnTray.subItem('连接', VpnTray.code('connect', name)),
-      VpnTray.subItem('断开连接', VpnTray.code('disconnect', name)),
-      VpnTray.subItem('重新连接', VpnTray.code('reconnect', name)),
-      VpnTray.subItem('显示状态', VpnTray.code('status', name)),
-      VpnTray.subItem('显示日志', VpnTray.code('log', name)),
-      VpnTray.subItem('编辑配置文件', VpnTray.code('edit', name)),
-      VpnTray.subItem('清除已保存的密码', VpnTray.code('clearpass', name))
+      VpnTray.subItem('连接', VpnTray.code('connect', name), 'Link'),
+      VpnTray.subItem('断开连接', VpnTray.code('disconnect', name), 'Link_Down'),
+      VpnTray.subItem('重新连接', VpnTray.code('reconnect', name), 'Reconnect'),
+      VpnTray.subItem('显示状态', VpnTray.code('status', name), 'Show_Main'),
+      VpnTray.subItem('显示日志', VpnTray.code('log', name), 'Show_Log'),
+      VpnTray.subItem('编辑配置文件', VpnTray.code('edit', name), 'Edit_Ovpn'),
+      VpnTray.subItem('清除已保存的密码', VpnTray.code('clearpass', name), 'Delete_Password')
     ];
     const item: statusBarManager.StatusBarMenuItem = {
       title: name,
       menuCode: VpnTray.code('profile', name),
       subMenu: subs
     };
-    const mark: statusBarManager.StatusBarMenuItemOptions | undefined = VpnTray.markOf(VpnTray.stateOf(name));
-    if (mark !== undefined) {
-      item.options = mark;
-    }
+    VpnTray.applyIcon(item, VpnTray.profileIcon(name));
     return item;
   }
 
@@ -262,14 +272,15 @@ export class VpnTray {
       title: '导入',
       menuCode: 'import-menu',
       subMenu: [
-        VpnTray.subItem('导入配置文件...', 'import-file'),
-        VpnTray.subItem('从Access Server导入...', 'import-as'),
-        VpnTray.subItem('从URL导入...', 'import-url')
+        VpnTray.subItem('导入配置文件...', 'import-file', 'Import_Doc'),
+        VpnTray.subItem('从Access Server导入...', 'import-as', 'Import_Acc'),
+        VpnTray.subItem('从URL导入...', 'import-url', 'Import_Url')
       ]
     };
+    VpnTray.applyIcon(importItem, 'import');
     const tail: statusBarManager.StatusBarMenuItem[] = [
       importItem,
-      VpnTray.leaf('选项...', 'settings')
+      VpnTray.leaf('选项...', 'settings', 'Setting')
     ];
     const groups: statusBarManager.StatusBarGroupMenu[] = [];
     if (folderGroups.length > 0) {
@@ -285,7 +296,7 @@ export class VpnTray {
 
   private static menuSignature(configs: string[]): string {
     const shown: string[] = configs.length > MAX_CONFIG_ITEMS ? configs.slice(0, MAX_CONFIG_ITEMS) : configs;
-    return `v6\n${VpnTray.menuView}\n${VpnTray.linkState}\n${VpnTray.activeName}\n${shown.join('\n')}`;
+    return `v8\n${VpnTray.menuView}\n${VpnTray.linkState}\n${VpnTray.activeName}\n${shown.join('\n')}`;
   }
 
   private static clipTip(tip: string): string {
@@ -324,60 +335,24 @@ export class VpnTray {
     }
   }
 
-  private static put(px: Uint8Array, width: number, height: number, x: number, y: number,
-    r: number, g: number, b: number): void {
-    if (x < 0 || y < 0 || x >= width || y >= height) {
-      return;
-    }
-    const i: number = (y * width + x) * 4;
-    px[i] = r;
-    px[i + 1] = g;
-    px[i + 2] = b;
-    px[i + 3] = 255;
-  }
-
-  private static stroke(px: Uint8Array, width: number, height: number,
-    x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number): void {
-    const dx: number = x1 - x0;
-    const dy: number = y1 - y0;
-    const dist: number = Math.max(Math.abs(dx), Math.abs(dy));
-    const steps: number = dist < 1 ? 1 : dist;
-    for (let s = 0; s <= steps; s++) {
-      const x: number = x0 + Math.round(dx * s / steps);
-      const y: number = y0 + Math.round(dy * s / steps);
-      VpnTray.put(px, width, height, x, y, r, g, b);
-      VpnTray.put(px, width, height, x + 1, y, r, g, b);
-      VpnTray.put(px, width, height, x, y + 1, r, g, b);
-    }
-  }
-
-  private static bitmap(px: Uint8Array, width: number, height: number): image.PixelMap {
-    const copy: Uint8Array = new Uint8Array(px);
-    const buffer: ArrayBuffer = copy.buffer.slice(copy.byteOffset, copy.byteOffset + copy.byteLength);
-    const options: image.InitializationOptions = {
-      size: { width: width, height: height },
-      srcPixelFormat: image.PixelMapFormat.RGBA_8888,
-      pixelFormat: image.PixelMapFormat.RGBA_8888,
-      alphaType: image.AlphaType.UNPREMUL
-    };
-    return image.createPixelMapSync(buffer, options);
-  }
-
-  /** 已连接用对钩。连接中用 connecting.png。带二级菜单时 selected 不生效，所以画在默认图标上。 */
-  private static async ensureMarks(context: common.UIAbilityContext): Promise<void> {
-    if (VpnTray.checkWhite === null) {
-      const size: number = 24;
-      const check: Uint8Array = new Uint8Array(size * size * 4);
-      VpnTray.stroke(check, size, size, 5, 12, 10, 18, 32, 32, 32);
-      VpnTray.stroke(check, size, size, 10, 18, 19, 6, 32, 32, 32);
-      VpnTray.checkBlack = VpnTray.bitmap(check, size, size);
-      const light: Uint8Array = new Uint8Array(size * size * 4);
-      VpnTray.stroke(light, size, size, 5, 12, 10, 18, 255, 255, 255);
-      VpnTray.stroke(light, size, size, 10, 18, 19, 6, 255, 255, 255);
-      VpnTray.checkWhite = VpnTray.bitmap(light, size, size);
-    }
-    if (VpnTray.connectingMark === null) {
-      VpnTray.connectingMark = await VpnTray.loadIcon(context, 'connecting', 24);
+  /** 菜单图标只加载一次。浅色、深色各一份，避免和状态栏图标一起被释放。 */
+  private static async ensureMenuIcons(context: common.UIAbilityContext): Promise<void> {
+    const names: string[] = [
+      'Link', 'NO_Link', 'Link_Down', 'import', 'Setting',
+      'Import_Doc', 'Import_Acc', 'Import_Url',
+      'Reconnect', 'Show_Main', 'Show_Log', 'Edit_Ovpn', 'Delete_Password'
+    ];
+    for (let i = 0; i < names.length; i++) {
+      const name: string = names[i];
+      if (VpnTray.menuIcons.has(name)) {
+        continue;
+      }
+      const white: image.PixelMap = await VpnTray.loadIcon(context, name, 24);
+      const black: image.PixelMap = await VpnTray.loadIcon(context, name, 24);
+      const icon: statusBarManager.StatusBarItemIcon = { white: white, black: black };
+      VpnTray.menuIcons.set(name, icon);
+      VpnTray.menuHeld.push(white);
+      VpnTray.menuHeld.push(black);
     }
   }
 
@@ -388,7 +363,7 @@ export class VpnTray {
     VpnTray.linkState = linkState;
     VpnTray.menuView = menuView;
     try {
-      await VpnTray.ensureMarks(context);
+      await VpnTray.ensureMenuIcons(context);
     } catch (markErr) {
       hilog.warn(DOMAIN, TAG, 'menu mark skipped: %{public}s', JSON.stringify(markErr));
     }

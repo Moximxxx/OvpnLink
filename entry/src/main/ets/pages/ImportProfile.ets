@@ -267,7 +267,7 @@ struct ImportProfile {
         title: 'OpenVPN GUI',
         message: `名为'${base}'的配置已存在。您想替换它吗？`,
         buttons: [
-          { text: '是', color: '#0078d4' },
+          { text: '是', color: '#0A59F7' },
           { text: '否', color: '#000000' }
         ]
       });
@@ -288,8 +288,9 @@ struct ImportProfile {
       Row() {
         Row() {
           Text(this.importKind === 'as' ? '从 Access Server 导入' : '从 URL 导入')
-            .fontSize(16)
-            .fontColor('#202020')
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#E6000000')
         }
         .layoutWeight(1)
         .height('100%')
@@ -310,16 +311,15 @@ struct ImportProfile {
           })
       }
       .width('100%')
-      .height(44)
-      .padding({ left: 16, right: 4 })
+      .height(56)
+      .padding({ left: 24, right: 8 })
       .alignItems(VerticalAlign.Center)
-      .backgroundColor('#fafafa')
-      .border({ width: { bottom: 1 }, color: '#dcdcdc' })
+      .backgroundColor('#FFFFFF')
 
       Column({ space: 10 }) {
-        Text(this.importKind === 'as' ? '服务器地址' : '配置 URL')
-          .fontSize(13)
-          .fontColor('#202020')
+        Text(this.importKind === 'as' ? '服务地址' : '配置URL')
+          .fontSize(16)
+          .fontColor('#000000')
           .width('100%')
         TextInput({ text: this.urlText, placeholder: this.importKind === 'as' ? 'vpn.example.com' : 'https://example.com/profile.ovpn' })
           .width('100%')
@@ -329,8 +329,8 @@ struct ImportProfile {
           })
 
         Text('用户名')
-          .fontSize(13)
-          .fontColor('#202020')
+          .fontSize(16)
+          .fontColor('#000000')
           .width('100%')
         TextInput({ text: this.username, placeholder: '用户名' })
           .width('100%')
@@ -340,8 +340,8 @@ struct ImportProfile {
           })
 
         Text('密码')
-          .fontSize(13)
-          .fontColor('#202020')
+          .fontSize(16)
+          .fontColor('#000000')
           .width('100%')
         TextInput({ text: this.password, placeholder: '密码' })
           .type(InputType.Password)
@@ -358,9 +358,9 @@ struct ImportProfile {
               .onChange((value: boolean) => {
                 this.autologin = value;
               })
-            Text('自动登录配置')
-              .fontSize(13)
-              .fontColor('#202020')
+            Text('自动登录')
+              .fontSize(16)
+              .fontColor('#000000')
               .margin({ left: 8 })
           }
           .width('100%')
@@ -377,32 +377,34 @@ struct ImportProfile {
       .padding({ left: 16, right: 16, top: 16, bottom: 8 })
       .alignItems(HorizontalAlign.Start)
 
-      Row({ space: 12 }) {
+      Row({ space: 8 }) {
+        Blank()
         Button('取消')
-          .layoutWeight(1)
+          .width(88)
           .height(36)
-          .fontSize(13)
-          .fontColor('#202020')
-          .backgroundColor('#ffffff')
+          .fontSize(16)
+          .fontColor('#0A59F7')
+          .backgroundColor(Color.Transparent)
           .onClick(() => {
             this.closePage();
           })
         Button('确定')
-          .layoutWeight(1)
+          .width(88)
           .height(36)
-          .fontSize(13)
-          .fontColor('#ffffff')
-          .backgroundColor('#0078d4')
+          .fontSize(16)
+          .fontColor('#FFFFFF')
+          .backgroundColor('#0A59F7')
+          .borderRadius(18)
           .enabled(!this.busy)
           .onClick(() => {
             this.onConfirm();
           })
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+      .padding({ left: 24, right: 24, top: 8, bottom: 16 })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#f3f3f3')
+    .backgroundColor('#FFFFFF')
   }
 }

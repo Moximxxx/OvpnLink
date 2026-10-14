@@ -1,20 +1,13 @@
 /**
  * Settings.ets
- * 设置页面 - 对齐原版 OpenVPN GUI 设置对话框（settings.c）
+ * 设置页面。字段对齐原版 OpenVPN GUI（settings.c），版式按 CoDesign 四页：
+ *   - 常规：偏好设置 / 显示通知 / 持久连接 / 自动重启与 OTP
+ *   - 代理：代理模式 + 手动代理配置
+ *   - 高级：配置文件 / 管理界面与菜单视图 / 消息展示
+ *   - 关于：三张介绍卡片
  *
- * 严格按 Windows 原版四张图复刻：
- *   - Tab1 常规（General）  ：用户界面 / 启动 / 偏好设置 / 显示通知 / 持久连接 / 自动重启 / OTP
- *   - Tab2 代理（Proxy）    ：3 个顶层单选 + 手动设置内 HTTP/SOCKS/地址/端口
- *   - Tab3 高级（Advanced） ：配置文件 / 日志文件 / 脚本超时 / 管理界面 / 配置菜单视图 / 消息展示
- *   - Tab4 关于（About）    ：OpenVPN GUI 介绍 + OpenVPN 介绍 + 链接
- *
- * 风格：贴近 Win32 原版的浅灰卡片 + 分组标题 + 蓝边按钮
- *
- * ArkTS 严格模式约束（v2 已规避）：
- *   - @Builder 方法不接受 () => void 的 UI builder 参数（报 "does not meet
- *     UI component syntax"），因此每个分组写成独立、不带 builder 参数的
- *     @Builder 方法，GroupBox 边框内联在每个分组方法内部。
- *   - Select 组件参数必须是 SelectOption[]，不能直接传 string[]。
+ * 手动代理里第二项稿面写成「手动」，实际仍是 SOCKS，避免和「手动设置」搞混。
+ * 密码框稿面标签误写成「用户名」，这里用「密码」（占位和眼睛图标都是密码）。
  */
 
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -134,7 +127,7 @@ struct Settings {
       },
       secondaryButton: {
         value: '确定清除',
-        fontColor: '#e74c3c',
+        fontColor: '#E84026',
         action: () => {
           this.doClearCredentials();
         }
@@ -161,54 +154,6 @@ struct Settings {
 
   build() {
     Column() {
-      // ============================================================
-      // 顶部标题栏（仿照原版 "OpenVPN - 设置" 标题）
-      // ============================================================
-      Row() {
-        Row() {
-          Image($r('app.media.openvpn'))
-            .width(20)
-            .height(20)
-            .margin({ right: 6 })
-            .objectFit(ImageFit.Contain)
-
-          Text('OvpnLink - 设置')
-            .fontSize(14)
-            .fontColor('#202020')
-            .layoutWeight(1)
-        }
-        .layoutWeight(1)
-        .height(40)
-        .alignItems(VerticalAlign.Center)
-        .onMouse((event: MouseEvent) => {
-          if (event.button === MouseButton.Left && event.action === MouseAction.Press) {
-            AppWindows.startMoveSettings();
-          }
-        })
-        .onTouch((event: TouchEvent) => {
-          if (event.type === TouchType.Down) {
-            AppWindows.startMoveSettings();
-          }
-        })
-
-        Text('×')
-          .fontSize(22)
-          .fontColor('#606060')
-          .width(36)
-          .height(36)
-          .textAlign(TextAlign.Center)
-          .onClick(() => {
-            this.closePage();
-          })
-      }
-      .width('100%')
-      .padding({ left: 12, right: 4 })
-      .backgroundColor('#fafafa')
-      .border({ width: { bottom: 1 }, color: '#dcdcdc' })
-
-      // ============================================================
-      // 4 标签页（对齐原版 TabControl）
-      // ============================================================
       Tabs({ barPosition: BarPosition.Start, index: this.currentTab }) {
         TabContent() { this.GeneralTab() }
           .tabBar(this.TabBarBuilder('常规', 0))
@@ -225,193 +170,200 @@ struct Settings {
       .width('100%')
       .layoutWeight(1)
       .barMode(BarMode.Fixed)
-      .barBackgroundColor('#fafafa')
+      .barHeight(48)
+      .barBackgroundColor('#FFFFFF')
+      .backgroundColor('#F1F3F5')
       .onChange((index: number) => {
         this.currentTab = index;
       })
 
-      // ============================================================
-      // 底部按钮（对齐原版 确定 / 取消）
-      // ============================================================
       Row({ space: 12 }) {
+        Blank()
+
         Button('取消')
-          .layoutWeight(1)
-          .height(36)
-          .fontSize(13)
-          .fontColor('#202020')
-          .backgroundColor('#fff')
-          .border({ width: 1, color: '#c0c0c0' })
+          .width(96)
+          .height(40)
+          .fontSize(16)
+          .fontColor('#0A59F7')
+          .backgroundColor('#FFFFFF')
+          .borderRadius(8)
           .onClick(() => {
             this.closePage();
           })
 
         Button('确定')
-          .layoutWeight(1)
-          .height(36)
-          .fontSize(13)
-          .fontColor('#fff')
-          .backgroundColor('#0078d4')
+          .width(96)
+          .height(40)
+          .fontSize(16)
+          .fontColor('#FFFFFF')
+          .backgroundColor('#0A59F7')
+          .borderRadius(8)
           .onClick(() => {
             this.saveSettings();
           })
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 10, bottom: 12 })
-      .backgroundColor('#fafafa')
-      .border({ width: { top: 1 }, color: '#dcdcdc' })
+      .padding({ left: 24, right: 24, top: 8, bottom: 20 })
+      .backgroundColor('#F1F3F5')
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#f3f3f3')
+    .backgroundColor('#F1F3F5')
   }
 
-  // ============================================================
-  // Tab1：常规（对齐图片 #1）
-  // ============================================================
   @Builder
   GeneralTab() {
     Scroll() {
-      Column({ space: 12 }) {
+      Column({ space: 16 }) {
         this.GBPreferences()
         this.GBShowNotif()
         this.GBPersistentConn()
-        Column({ space: 6 }) {
-          this.CheckRow('启用活动连接的自动重新启动', this.settings.autoRestart, (v: boolean) => {
-            this.settings.autoRestart = v;
-          })
-          this.CheckRow('提示输入 OTP 并与密码结合', this.settings.otpCombine, (v: boolean) => {
-            this.settings.otpCombine = v;
-          })
-          Text('「自动重新启动」：应用启动时自动连接上次活动的配置；「OTP」：认证时密码框输入密码+动态口令。')
-            .fontSize(11)
-            .fontColor('#8b949e')
-            .width('100%')
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
+        this.GBRestartOtp()
       }
       .width('100%')
-      .padding(12)
+      .padding({ left: 16, right: 16, top: 16, bottom: 8 })
     }
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Auto)
+    .backgroundColor('#F1F3F5')
   }
 
-  /** 分组框：偏好设置 */
   @Builder
   GBPreferences() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Column() {
-        this.CheckRow('追加日志文件', this.settings.appendLog, (v: boolean) => {
-          this.settings.appendLog = v;
-        })
-        this.CheckRow('静默连接', this.settings.silentConn, (v: boolean) => {
-          this.settings.silentConn = v;
-        })
-        Text('「追加日志文件」：连接日志追加到文件（关闭则每次连接覆盖）；「静默连接」：连接时不发通知。')
-          .fontSize(11)
-          .fontColor('#8b949e')
-          .width('100%')
-          .padding({ left: 24 })
-        Row({ space: 10 }) {
-          Button('清除保存的凭据')
-            .fontSize(12)
-            .height(28)
-            .backgroundColor('#e74c3c')
-            .onClick(() => {
-              this.clearSavedCredentials();
-            })
-        }
+    Column({ space: 8 }) {
+      Text('偏好设置')
+        .fontSize(20)
+        .fontColor('#000000')
+        .fontWeight(FontWeight.Bold)
         .width('100%')
-        .padding({ left: 24, top: 6 })
+        .margin({ bottom: 4 })
+      this.CheckRow('追加日志文件', this.settings.appendLog, (v: boolean) => {
+        this.settings.appendLog = v;
+      })
+      Row() {
+        Row() {
+          Checkbox({ name: '静默连接', group: '静默连接' })
+            .select(this.settings.silentConn)
+            .width(20)
+            .height(20)
+            .onChange((value: boolean) => {
+              this.settings.silentConn = value;
+            })
+          Text('静默连接')
+            .fontSize(16)
+            .fontColor('#000000')
+            .margin({ left: 8 })
+        }
+        .layoutWeight(1)
+        .alignItems(VerticalAlign.Center)
+
+        Button('清除保存的数据')
+          .height(32)
+          .fontSize(16)
+          .fontColor('#E84026')
+          .fontWeight(FontWeight.Medium)
+          .backgroundColor('#F1F3F5')
+          .borderRadius(8)
+          .padding({ left: 12, right: 12 })
+          .onClick(() => {
+            this.clearSavedCredentials();
+          })
       }
       .width('100%')
-      .padding({ left: 10, right: 10, top: 18, bottom: 10 })
-      .backgroundColor('#fff')
-      .border({ width: 1, color: '#d0d0d0' })
-      .borderRadius(4)
-
-      Text('偏好设置')
-        .fontSize(12)
-        .fontColor('#404040')
-        .backgroundColor('#f3f3f3')
-        .padding({ left: 6, right: 6 })
-        .height(18)
-        .position({ x: 14, y: -9 })
+      .height(36)
     }
     .width('100%')
+    .padding(20)
+    .backgroundColor('#FFFFFF')
+    .borderRadius(16)
+    .alignItems(HorizontalAlign.Start)
   }
 
-  /** 分组框：显示通知（行内单选） */
   @Builder
   GBShowNotif() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Column() {
-        this.RadioLine('showNotif', this.settings.showNotification, [
-          { value: ShowNotifyMode.ON_CONNECT, label: '连接时' },
-          { value: ShowNotifyMode.ON_CONNECT_RECONNECT, label: '连接时、重新连接时' },
-          { value: ShowNotifyMode.NEVER, label: '从不' }
-        ], (v: number) => { this.settings.showNotification = v; })
-      }
-      .width('100%')
-      .padding({ left: 10, right: 10, top: 18, bottom: 10 })
-      .backgroundColor('#fff')
-      .border({ width: 1, color: '#d0d0d0' })
-      .borderRadius(4)
-
+    Column({ space: 12 }) {
       Text('显示通知')
-        .fontSize(12)
-        .fontColor('#404040')
-        .backgroundColor('#f3f3f3')
-        .padding({ left: 6, right: 6 })
-        .height(18)
-        .position({ x: 14, y: -9 })
+        .fontSize(20)
+        .fontColor('#000000')
+        .fontWeight(FontWeight.Bold)
+        .width('100%')
+      this.RadioSpread('showNotif', this.settings.showNotification, [
+        { value: ShowNotifyMode.ON_CONNECT, label: '连接时' },
+        { value: ShowNotifyMode.ON_CONNECT_RECONNECT, label: '连接时、重新连接时' },
+        { value: ShowNotifyMode.NEVER, label: '从不' }
+      ], (v: number) => { this.settings.showNotification = v; })
     }
     .width('100%')
+    .padding(20)
+    .backgroundColor('#FFFFFF')
+    .borderRadius(16)
+    .alignItems(HorizontalAlign.Start)
   }
 
-  /** 分组框：持久连接（行内单选）
-   * 自动 = 隧道自己断开后重连当前配置；手动 = 保留选择不重连；禁用 = 断开后清空选择。 */
+  /** 自动：隧道自己断开后重连当前配置。手动：断开后保留选择。禁用：断开后清空选择。 */
   @Builder
   GBPersistentConn() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Column() {
-        this.RadioLine('persist', this.settings.persistentConn, [
-          { value: PersistentConn.AUTO, label: '自动' },
-          { value: PersistentConn.MANUAL, label: '手动' },
-          { value: PersistentConn.DISABLED, label: '禁用' }
-        ], (v: number) => { this.settings.persistentConn = v; })
-        Text('自动：隧道自己断开后重连当前配置。手动：断开后保留选择，不自动重连。禁用：断开后清空选择。')
-          .fontSize(11)
-          .fontColor('#8b949e')
-          .width('100%')
-      }
-      .width('100%')
-      .padding({ left: 10, right: 10, top: 18, bottom: 10 })
-      .backgroundColor('#fff')
-      .border({ width: 1, color: '#d0d0d0' })
-      .borderRadius(4)
-
+    Column({ space: 12 }) {
       Text('持久连接')
-        .fontSize(12)
-        .fontColor('#404040')
-        .backgroundColor('#f3f3f3')
-        .padding({ left: 6, right: 6 })
-        .height(18)
-        .position({ x: 14, y: -9 })
+        .fontSize(20)
+        .fontColor('#000000')
+        .fontWeight(FontWeight.Bold)
+        .width('100%')
+      this.RadioSpread('persist', this.settings.persistentConn, [
+        { value: PersistentConn.AUTO, label: '自动' },
+        { value: PersistentConn.MANUAL, label: '手动' },
+        { value: PersistentConn.DISABLED, label: '禁用' }
+      ], (v: number) => { this.settings.persistentConn = v; })
     }
     .width('100%')
+    .padding(20)
+    .backgroundColor('#FFFFFF')
+    .borderRadius(16)
+    .alignItems(HorizontalAlign.Start)
   }
 
-  // ============================================================
-  // Tab2：代理（对齐图片 #2）
-  // ============================================================
+  @Builder
+  GBRestartOtp() {
+    Row() {
+      Column() {
+        this.CheckRow('启用活动连接的自动重新启动', this.settings.autoRestart, (v: boolean) => {
+          this.settings.autoRestart = v;
+        })
+      }
+      .layoutWeight(1)
+
+      Column()
+        .width(1)
+        .height(20)
+        .backgroundColor('#33000000')
+
+      Column() {
+        this.CheckRow('提示输入 OTP 并与密码结合', this.settings.otpCombine, (v: boolean) => {
+          this.settings.otpCombine = v;
+        })
+      }
+      .layoutWeight(1)
+      .padding({ left: 16 })
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, top: 16, bottom: 16 })
+    .backgroundColor('#FFFFFF')
+    .borderRadius(16)
+    .alignItems(VerticalAlign.Center)
+  }
+
   @Builder
   ProxyTab() {
     Scroll() {
-      Column({ space: 12 }) {
+      Column({ space: 16 }) {
         Column({ space: 10 }) {
+          Text('代理模式')
+            .fontSize(20)
+            .fontColor('#000000')
+            .fontWeight(FontWeight.Bold)
+            .width('100%')
+            .margin({ bottom: 4 })
           this.RadioRow('proxyMode', 'proxyMode_cfg', ProxyMode.FROM_CONFIG, this.settings.proxyMode, '使用配置文件中的设置', (v: number) => {
             this.settings.proxyMode = v;
           })
@@ -421,62 +373,84 @@ struct Settings {
           this.RadioRow('proxyMode', 'proxyMode_man', ProxyMode.MANUAL, this.settings.proxyMode, '手动设置', (v: number) => {
             this.settings.proxyMode = v;
           })
+        }
+        .width('100%')
+        .padding(20)
+        .backgroundColor('#FFFFFF')
+        .borderRadius(16)
+        .alignItems(HorizontalAlign.Start)
 
-          Column({ space: 8 }) {
+        Column({ space: 12 }) {
+          Text('手动代理配置')
+            .fontSize(20)
+            .fontColor('#000000')
+            .fontWeight(FontWeight.Bold)
+            .width('100%')
+
+          Column({ space: 16 }) {
             if (this.settings.proxyMode === ProxyMode.MANUAL) {
               Row() {
                 Row() {
-                  this.RadioRow('proxySub', 'proxySub_http', ProxySubType.HTTP, this.settings.proxySubType, 'HTTP 代理', (v: number) => {
+                  this.RadioRow('proxySub', 'proxySub_http', ProxySubType.HTTP, this.settings.proxySubType, 'HTTP代理', (v: number) => {
                     this.selectProxySub(v);
                   })
-                }.width('50%')
+                }.layoutWeight(1)
 
                 Row() {
-                  this.RadioRow('proxySub', 'proxySub_socks', ProxySubType.SOCKS, this.settings.proxySubType, 'SOCKS 代理', (v: number) => {
+                  this.RadioRow('proxySub', 'proxySub_socks', ProxySubType.SOCKS, this.settings.proxySubType, 'SOCKS代理', (v: number) => {
                     this.selectProxySub(v);
                   })
-                }.width('50%')
+                }.layoutWeight(1)
               }
               .width('100%')
               .key('proxySubOn')
             } else {
               Row() {
                 Row() {
-                  this.RadioRow('proxySubOff', 'proxySubOff_http', ProxySubType.HTTP, this.settings.proxySubType, 'HTTP 代理', (v: number) => {
+                  this.RadioRow('proxySubOff', 'proxySubOff_http', ProxySubType.HTTP, this.settings.proxySubType, 'HTTP代理', (v: number) => {
                   }, false)
-                }.width('50%')
+                }.layoutWeight(1)
 
                 Row() {
-                  this.RadioRow('proxySubOff', 'proxySubOff_socks', ProxySubType.SOCKS, this.settings.proxySubType, 'SOCKS 代理', (v: number) => {
+                  this.RadioRow('proxySubOff', 'proxySubOff_socks', ProxySubType.SOCKS, this.settings.proxySubType, 'SOCKS代理', (v: number) => {
                   }, false)
-                }.width('50%')
+                }.layoutWeight(1)
               }
               .width('100%')
               .hitTestBehavior(HitTestMode.None)
               .key('proxySubOff')
             }
 
-            Row({ space: 10 }) {
-              Text('地址：').fontSize(13).fontColor('#404040').width(48)
-              TextInput({ text: this.settings.proxyServer })
+            Row({ space: 12 }) {
+              Text('地址')
+                .fontSize(16)
+                .fontColor('#000000')
+                .width(64)
+              TextInput({ text: this.settings.proxyServer, placeholder: '请输入代理服务器地址' })
                 .layoutWeight(1)
-                .height(30)
-                .fontSize(13)
+                .height(40)
+                .fontSize(16)
+                .placeholderColor('#99000000')
                 .enabled(this.settings.proxyMode === ProxyMode.MANUAL)
-                .backgroundColor('#fff')
-                .border({ width: 1, color: '#b0b0b0' })
+                .backgroundColor('#FFFFFF')
+                .borderRadius(8)
+                .border({ width: 1, color: '#E5E5E5' })
                 .onChange((v: string) => {
                   this.settings.proxyServer = v;
                 })
-              Text('端口：').fontSize(13).fontColor('#404040').width(48)
+              Text('端口')
+                .fontSize(16)
+                .fontColor('#000000')
+                .margin({ left: 8 })
               TextInput({ text: this.settings.proxyPort.toString() })
-                .width(72)
-                .height(30)
-                .fontSize(13)
+                .width(140)
+                .height(40)
+                .fontSize(16)
                 .type(InputType.Number)
                 .enabled(this.settings.proxyMode === ProxyMode.MANUAL)
-                .backgroundColor('#fff')
-                .border({ width: 1, color: '#b0b0b0' })
+                .backgroundColor('#FFFFFF')
+                .borderRadius(8)
+                .border({ width: 1, color: '#E5E5E5' })
                 .onChange((v: string) => {
                   const n: number = parseInt(v, 10);
                   if (!Number.isNaN(n)) {
@@ -485,131 +459,145 @@ struct Settings {
                 })
             }
             .width('100%')
+            .alignItems(VerticalAlign.Center)
 
-            Row({ space: 10 }) {
-              Text('用户名：').fontSize(13).fontColor('#404040').width(48)
-              TextInput({ text: this.settings.proxyUsername })
+            Row({ space: 12 }) {
+              Text('用户名')
+                .fontSize(16)
+                .fontColor('#000000')
+                .width(64)
+              TextInput({ text: this.settings.proxyUsername, placeholder: '请输入用户名' })
                 .layoutWeight(1)
-                .height(30)
-                .fontSize(13)
+                .height(40)
+                .fontSize(16)
+                .placeholderColor('#99000000')
                 .enabled(this.settings.proxyMode === ProxyMode.MANUAL)
-                .backgroundColor('#fff')
-                .border({ width: 1, color: '#b0b0b0' })
+                .backgroundColor('#FFFFFF')
+                .borderRadius(8)
+                .border({ width: 1, color: '#E5E5E5' })
                 .onChange((v: string) => {
                   this.settings.proxyUsername = v;
                 })
-              Text('密码：').fontSize(13).fontColor('#404040').width(48)
-              TextInput({ text: this.settings.proxyPassword })
+              Text('密码')
+                .fontSize(16)
+                .fontColor('#000000')
+                .margin({ left: 8 })
+              TextInput({ text: this.settings.proxyPassword, placeholder: '请输入密码' })
                 .layoutWeight(1)
-                .height(30)
-                .fontSize(13)
+                .height(40)
+                .fontSize(16)
+                .placeholderColor('#99000000')
                 .type(InputType.Password)
+                .showPasswordIcon(true)
                 .enabled(this.settings.proxyMode === ProxyMode.MANUAL)
-                .backgroundColor('#fff')
-                .border({ width: 1, color: '#b0b0b0' })
+                .backgroundColor('#FFFFFF')
+                .borderRadius(8)
+                .border({ width: 1, color: '#E5E5E5' })
                 .onChange((v: string) => {
                   this.settings.proxyPassword = v;
                 })
             }
             .width('100%')
-
-            Text('HTTP 只用于 TCP。SOCKS 用于 TCP 和 UDP。用户名为空则不发送代理认证。')
-              .fontSize(11)
-              .fontColor('#8b949e')
-              .width('100%')
+            .alignItems(VerticalAlign.Center)
           }
           .width('100%')
-          .padding({ left: 24 })
+          .padding(16)
+          .borderRadius(16)
+          .backgroundColor(this.settings.proxyMode === ProxyMode.MANUAL ? Color.Transparent : '#0D000000')
           .alignItems(HorizontalAlign.Start)
+          .enabled(this.settings.proxyMode === ProxyMode.MANUAL)
           .opacity(this.settings.proxyMode === ProxyMode.MANUAL ? 1 : 0.45)
+          .hitTestBehavior(this.settings.proxyMode === ProxyMode.MANUAL ? HitTestMode.Default : HitTestMode.Block)
         }
         .width('100%')
+        .padding(20)
+        .backgroundColor('#FFFFFF')
+        .borderRadius(16)
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
-      .padding(12)
+      .padding({ left: 16, right: 16, top: 16, bottom: 8 })
     }
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Auto)
+    .backgroundColor('#F1F3F5')
   }
 
-  // ============================================================
-  // Tab3：高级（对齐图片 #3）
-  // ============================================================
   @Builder
   AdvancedTab() {
     Scroll() {
-      Column({ space: 12 }) {
+      Column({ space: 16 }) {
         this.GBConfigDir()
-        this.GBMgmtPort()
-        this.GBMenuView()
+        this.GBManageAndMenu()
         this.GBMsgDisplay()
       }
       .width('100%')
-      .padding(12)
+      .padding({ left: 16, right: 16, top: 16, bottom: 8 })
     }
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Auto)
+    .backgroundColor('#F1F3F5')
   }
 
-  /** 分组框：配置文件 */
   @Builder
   GBConfigDir() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Column({ space: 8 }) {
-        this.FolderLine('文件夹：', this.settings.configDir)
-        Row({ space: 10 }) {
-          Text('扩展名：').fontSize(13).fontColor('#404040').width(80)
-          TextInput({ text: this.settings.configExt })
-            .layoutWeight(1)
-            .height(30)
-            .fontSize(13)
-            .backgroundColor('#fff')
-            .border({ width: 1, color: '#b0b0b0' })
-            .onChange((v: string) => {
-              this.settings.configExt = v;
-            })
-        }
+    Column({ space: 16 }) {
+      Text('配置文件')
+        .fontSize(20)
+        .fontColor('#000000')
+        .fontWeight(FontWeight.Bold)
         .width('100%')
-        .alignItems(VerticalAlign.Center)
-        Text('扩展名影响配置扫描（默认 ovpn），保存后立即重新扫描。文件夹是应用沙箱路径，不能改。')
-          .fontSize(11)
-          .fontColor('#8b949e')
-          .width('100%')
+      this.FolderLine('文件夹', this.settings.configDir)
+      Row({ space: 12 }) {
+        Text('扩展名')
+          .fontSize(16)
+          .fontColor('#000000')
+          .width(64)
+        TextInput({ text: this.settings.configExt })
+          .layoutWeight(1)
+          .height(40)
+          .fontSize(16)
+          .backgroundColor('#FFFFFF')
+          .borderRadius(8)
+          .border({ width: 1, color: '#E5E5E5' })
+          .onChange((v: string) => {
+            this.settings.configExt = v;
+          })
       }
       .width('100%')
-      .padding({ left: 8, right: 8, top: 16, bottom: 10 })
-      .backgroundColor('#fff')
-      .border({ width: 1, color: '#d0d0d0' })
-      .borderRadius(4)
-
-      Text('配置文件')
-        .fontSize(12)
-        .fontColor('#404040')
-        .backgroundColor('#f3f3f3')
-        .padding({ left: 6, right: 6 })
-        .height(18)
-        .position({ x: 14, y: -9 })
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
+    .padding(20)
+    .backgroundColor('#FFFFFF')
+    .borderRadius(16)
+    .alignItems(HorizontalAlign.Start)
   }
 
-  /** 分组框：管理界面 */
+  /** 管理界面与配置菜单视图并排。扁平化只扫根目录，嵌套化按子目录分组。 */
   @Builder
-  GBMgmtPort() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Column() {
-        Row({ space: 10 }) {
-          Text('端口偏移').fontSize(13).fontColor('#404040').width(80)
+  GBManageAndMenu() {
+    Row() {
+      Column({ space: 16 }) {
+        Text('管理界面')
+          .fontSize(20)
+          .fontColor('#000000')
+          .fontWeight(FontWeight.Bold)
+          .width('100%')
+        Row({ space: 12 }) {
+          Text('端口偏移')
+            .fontSize(16)
+            .fontColor('#000000')
           TextInput({ text: this.settings.mgmtPortOffset.toString() })
             .width(120)
-            .height(30)
-            .fontSize(13)
+            .height(40)
+            .fontSize(16)
             .type(InputType.Number)
-            .backgroundColor('#fff')
-            .border({ width: 1, color: '#b0b0b0' })
+            .backgroundColor('#FFFFFF')
+            .borderRadius(8)
+            .border({ width: 1, color: '#E5E5E5' })
             .onChange((v: string) => {
               const n: number = parseInt(v, 10);
               if (!Number.isNaN(n)) {
@@ -619,149 +607,118 @@ struct Settings {
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
-        Text('Management 接口端口偏移（unix socket 文件按偏移命名区分），保存后下次连接生效。')
-          .fontSize(11)
-          .fontColor('#8b949e')
-          .width('100%')
       }
-      .width('100%')
-      .padding({ left: 10, right: 10, top: 18, bottom: 10 })
-      .backgroundColor('#fff')
-      .border({ width: 1, color: '#d0d0d0' })
-      .borderRadius(4)
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
 
-      Text('管理界面')
-        .fontSize(12)
-        .fontColor('#404040')
-        .backgroundColor('#f3f3f3')
-        .padding({ left: 6, right: 6 })
-        .height(18)
-        .position({ x: 14, y: -9 })
-    }
-    .width('100%')
-  }
-
-  /** 分组框：配置菜单视图
-   * 扁平化只扫根目录。嵌套化按子目录分成托盘分组。自动在超过 25 个配置时分组。 */
-  @Builder
-  GBMenuView() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Column() {
-        this.RadioLine('menuView', this.settings.menuView, [
+      Column({ space: 16 }) {
+        Text('配置菜单视图')
+          .fontSize(20)
+          .fontColor('#000000')
+          .fontWeight(FontWeight.Bold)
+          .width('100%')
+        this.RadioSpread('menuView', this.settings.menuView, [
           { value: MenuView.AUTO, label: '自动' },
           { value: MenuView.FLAT, label: '扁平化' },
           { value: MenuView.NESTED, label: '嵌套化' }
         ], (v: number) => { this.settings.menuView = v; })
-        Text('扁平化只列出根目录。嵌套化按子目录分成托盘分组。自动在配置超过 25 个时按子目录分组。保存后立即重新扫描。')
-          .fontSize(11)
-          .fontColor('#8b949e')
-          .width('100%')
       }
-      .width('100%')
-      .padding({ left: 10, right: 10, top: 18, bottom: 10 })
-      .backgroundColor('#fff')
-      .border({ width: 1, color: '#d0d0d0' })
-      .borderRadius(4)
-
-      Text('配置菜单视图')
-        .fontSize(12)
-        .fontColor('#404040')
-        .backgroundColor('#f3f3f3')
-        .padding({ left: 6, right: 6 })
-        .height(18)
-        .position({ x: 14, y: -9 })
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
+    .padding(20)
+    .backgroundColor('#FFFFFF')
+    .borderRadius(16)
+    .alignItems(VerticalAlign.Top)
   }
 
-  /** 分组框：消息展示
-   * 自动弹出 echo，并按「显示通知」发状态通知。永不两者都不发。静音小时抑制重复。 */
+  /** 自动弹出 echo 并发状态通知。永不两者都不发。静音小时抑制重复。 */
   @Builder
   GBMsgDisplay() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Column({ space: 8 }) {
-        this.RadioLine('msgDisplay', this.settings.messageDisplay, [
-          { value: MsgDisplay.AUTO, label: '自动' },
-          { value: MsgDisplay.NEVER, label: '永不' }
-        ], (v: number) => { this.settings.messageDisplay = v; })
-
-        Row({ space: 10 }) {
-          Text('重复的消息会被静音：').fontSize(13).fontColor('#404040').layoutWeight(1)
-          TextInput({ text: this.settings.repeatMsgMuteHours.toString() })
-            .width(80)
-            .height(30)
-            .fontSize(13)
-            .type(InputType.Number)
-            .backgroundColor('#fff')
-            .border({ width: 1, color: '#b0b0b0' })
-            .onChange((v: string) => {
-              const n: number = parseInt(v, 10);
-              if (!Number.isNaN(n)) {
-                this.settings.repeatMsgMuteHours = n;
-              }
-            })
-          Text('小时').fontSize(13).fontColor('#404040')
-        }
+    Column({ space: 16 }) {
+      Text('消息展示')
+        .fontSize(20)
+        .fontColor('#000000')
+        .fontWeight(FontWeight.Bold)
         .width('100%')
-        .alignItems(VerticalAlign.Center)
-        Text('自动：弹出配置里的 echo 消息，并按上面的规则发状态通知。永不：不弹 echo，也不发状态通知。静音小时内同一条 echo、同一种状态只出现一次。')
-          .fontSize(11)
-          .fontColor('#8b949e')
-          .width('100%')
+      this.RadioSpread('msgDisplay', this.settings.messageDisplay, [
+        { value: MsgDisplay.AUTO, label: '自动' },
+        { value: MsgDisplay.NEVER, label: '永不' }
+      ], (v: number) => { this.settings.messageDisplay = v; })
+
+      Row({ space: 12 }) {
+        Text('重要的消息会被静音：')
+          .fontSize(16)
+          .fontColor('#E6000000')
+        TextInput({ text: this.settings.repeatMsgMuteHours.toString() })
+          .width(88)
+          .height(40)
+          .fontSize(16)
+          .type(InputType.Number)
+          .backgroundColor('#FFFFFF')
+          .borderRadius(8)
+          .border({ width: 1, color: '#E5E5E5' })
+          .onChange((v: string) => {
+            const n: number = parseInt(v, 10);
+            if (!Number.isNaN(n)) {
+              this.settings.repeatMsgMuteHours = n;
+            }
+          })
+        Text('小时')
+          .fontSize(16)
+          .fontColor('#000000')
       }
       .width('100%')
-      .padding({ left: 10, right: 10, top: 18, bottom: 10 })
-      .backgroundColor('#fff')
-      .border({ width: 1, color: '#d0d0d0' })
-      .borderRadius(4)
-
-      Text('消息展示')
-        .fontSize(12)
-        .fontColor('#404040')
-        .backgroundColor('#f3f3f3')
-        .padding({ left: 6, right: 6 })
-        .height(18)
-        .position({ x: 14, y: -9 })
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
+    .padding(20)
+    .backgroundColor('#FFFFFF')
+    .borderRadius(16)
+    .alignItems(HorizontalAlign.Start)
   }
 
-  // ============================================================
-  // Tab4：关于（对齐图片 #4）
-  // ============================================================
   @Builder
   AboutTab() {
     Scroll() {
-      Column({ space: 14 }) {
-        Row({ space: 14 }) {
-          Image($r('app.media.openvpn'))
-            .width(48)
-            .height(48)
-            .objectFit(ImageFit.Contain)
-            .margin({ top: 4 })
+      Column({ space: 16 }) {
+        Row({ space: 16 }) {
+          Stack() {
+            Image($r('app.media.openvpn'))
+              .width(40)
+              .height(40)
+              .objectFit(ImageFit.Contain)
+          }
+          .width(56)
+          .height(56)
+          .borderRadius(12)
+          .backgroundColor('#FFFFFF')
+          .border({ width: 1, color: '#F0F0F0' })
 
-          Column({ space: 6 }) {
+          Column({ space: 4 }) {
             Text('OvpnLink — 基于 OpenVPN 的鸿蒙客户端')
-              .fontSize(13)
-              .fontColor('#202020')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#000000')
               .width('100%')
-            Text('版权所有 (C) 2004-2005 Mathias Sundman <info@openvpn.se>')
-              .fontSize(12)
-              .fontColor('#505050')
+            Text('版权所有（C）2004-2005 Mathias Sundman <info@openvpn.se>')
+              .fontSize(14)
+              .fontColor('#99000000')
               .width('100%')
-            Text('版权所有 (C) 2008-2014 Heiko Hund <heikoh@users.sf.net>')
-              .fontSize(12)
-              .fontColor('#505050')
+            Text('版权所有（C）2008-2014 Heiko Hund <heikoh@users.sf.net>')
+              .fontSize(14)
+              .fontColor('#99000000')
               .width('100%')
-            Text('版权所有 (C) 2012-2026 OpenVPN GUI 贡献者')
-              .fontSize(12)
-              .fontColor('#505050')
+            Text('版权所有（C）2012-2026 OpenVPN GUI 贡献者')
+              .fontSize(14)
+              .fontColor('#99000000')
               .width('100%')
             Text('https://github.com/OpenVPN/openvpn-gui/')
-              .fontSize(12)
-              .fontColor('#0078d4')
+              .fontSize(14)
+              .fontColor('#0A59F7')
               .width('100%')
-              .margin({ top: 4 })
+              .margin({ top: 2 })
               .onClick(() => {
                 this.openAboutInBrowser();
               })
@@ -770,88 +727,143 @@ struct Settings {
           .alignItems(HorizontalAlign.Start)
         }
         .width('100%')
-        .padding(14)
-        .backgroundColor('#fff')
-        .border({ width: 1, color: '#d0d0d0' })
-        .borderRadius(4)
+        .padding(20)
+        .backgroundColor('#FFFFFF')
+        .borderRadius(16)
         .alignItems(VerticalAlign.Top)
 
-        Column({ space: 8 }) {
-          Text('OpenVPN v2.7.6 是一套可以安全地通过单一 TCP/UDP 端口在 IP 网络建立隧道的应用程序。它支持 SSL/TLS 为基础的连接验证与密钥交换、封包加密、封包验证、以及封包压缩。')
-            .fontSize(13)
-            .fontColor('#202020')
-            .width('100%')
+        Row({ space: 16 }) {
+          this.AboutBadge('info')
 
-          Text('版权所有 (C) 2002-2026 OpenVPN Technologies, Inc <info@openvpn.net>')
-            .fontSize(12)
-            .fontColor('#505050')
-            .width('100%')
-            .margin({ top: 6 })
-
-          Text('https://openvpn.net/')
-            .fontSize(12)
-            .fontColor('#0078d4')
-            .width('100%')
-            .onClick(() => {
-              this.openAboutInBrowser();
-            })
+          Column({ space: 4 }) {
+            Text('OpenVPN v2.7.6')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#000000')
+              .width('100%')
+            Text('是一套可以安全地通过单一 TCP/UDP 端口在 IP 网络建立隧道的应用程序。它支持 SSL/TLS 为基础的连接验证与密钥交换、封包加密、封包验证、以及封包压缩。')
+              .fontSize(14)
+              .fontColor('#99000000')
+              .width('100%')
+            Text('版权所有（C）2002-2026 OpenVPN Technologies, Inc <info@openvpn.net>')
+              .fontSize(14)
+              .fontColor('#99000000')
+              .width('100%')
+              .margin({ top: 2 })
+            Text('https://openvpn.net/')
+              .fontSize(14)
+              .fontColor('#0A59F7')
+              .width('100%')
+              .onClick(() => {
+                this.openAboutInBrowser();
+              })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
         }
         .width('100%')
-        .padding(14)
-        .backgroundColor('#fff')
-        .border({ width: 1, color: '#d0d0d0' })
-        .borderRadius(4)
-        .alignItems(HorizontalAlign.Start)
+        .padding(20)
+        .backgroundColor('#FFFFFF')
+        .borderRadius(16)
+        .alignItems(VerticalAlign.Top)
 
-        Column({ space: 6 }) {
-          Text('OpenVPN for HarmonyOS')
-            .fontSize(13)
-            .fontColor('#202020')
-            .fontWeight(FontWeight.Medium)
-          Text('鸿蒙 PC (arm64-v8a) 客户端')
-            .fontSize(12)
-            .fontColor('#505050')
-          Text('核心：OpenVPN 2.7.6 / OpenSSL 3.5.1')
-            .fontSize(12)
-            .fontColor('#505050')
+        Row({ space: 16 }) {
+          this.AboutBadge('laptop')
+
+          Column({ space: 4 }) {
+            Text('OpenVPN for HarmonyOS')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#000000')
+              .width('100%')
+            Text('鸿蒙 PC（arm64-v8a）客户端')
+              .fontSize(14)
+              .fontColor('#99000000')
+              .width('100%')
+            Text('核心：OpenVPN 2.7.6 / OpenSSL 3.5.1')
+              .fontSize(14)
+              .fontColor('#99000000')
+              .width('100%')
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
         }
         .width('100%')
-        .padding(14)
-        .backgroundColor('#fff')
-        .border({ width: 1, color: '#d0d0d0' })
-        .borderRadius(4)
-        .alignItems(HorizontalAlign.Start)
+        .padding(20)
+        .backgroundColor('#FFFFFF')
+        .borderRadius(16)
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
-      .padding(12)
+      .padding({ left: 16, right: 16, top: 16, bottom: 8 })
     }
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Auto)
+    .backgroundColor('#F1F3F5')
+  }
+
+  /** 关于页卡片左侧的浅蓝图标底。 */
+  @Builder
+  AboutBadge(kind: string) {
+    Stack() {
+      if (kind === 'info') {
+        Column() {
+          Text('i')
+            .fontSize(20)
+            .fontColor('#0A59F7')
+            .fontWeight(FontWeight.Bold)
+        }
+        .width(26)
+        .height(26)
+        .borderRadius(13)
+        .border({ width: 2, color: '#0A59F7' })
+        .justifyContent(FlexAlign.Center)
+      } else {
+        Column() {
+          Column()
+            .width(26)
+            .height(16)
+            .border({ width: 2, color: '#0A59F7' })
+            .borderRadius(2)
+          Column()
+            .width(32)
+            .height(2)
+            .backgroundColor('#0A59F7')
+            .margin({ top: 3 })
+            .borderRadius(1)
+        }
+        .justifyContent(FlexAlign.Center)
+      }
+    }
+    .width(56)
+    .height(56)
+    .borderRadius(12)
+    .backgroundColor('#E8F3FF')
   }
 
   // ============================================================
   // 复用构件
   // ============================================================
 
-  /** 自定义 tabBar（贴近 Windows 原版灰底、无下划线） */
+  /** 四等分标签。选中项蓝色加粗，下方短下划线。 */
   @Builder
   TabBarBuilder(title: string, index: number) {
     Column() {
       Text(title)
-        .fontSize(13)
-        .fontColor(this.currentTab === index ? '#202020' : '#606060')
-        .fontWeight(this.currentTab === index ? FontWeight.Medium : FontWeight.Normal)
-        .height(32)
-        .padding({ left: 16, right: 16 })
-        .backgroundColor(this.currentTab === index ? '#fff' : 'transparent')
-        .border({
-          width: { left: 1, right: 1, top: 1 },
-          color: this.currentTab === index ? '#dcdcdc' : 'transparent'
-        })
-        .borderRadius({ topLeft: 4, topRight: 4 })
+        .fontSize(18)
+        .fontColor(this.currentTab === index ? '#0A59F7' : '#99000000')
+        .fontWeight(this.currentTab === index ? FontWeight.Bold : FontWeight.Medium)
+      Column()
+        .width(40)
+        .height(2)
+        .margin({ top: 8 })
+        .borderRadius(1)
+        .backgroundColor(this.currentTab === index ? '#0A59F7' : Color.Transparent)
     }
-    .height(33)
+    .width('100%')
+    .height(48)
+    .justifyContent(FlexAlign.Center)
   }
 
   /** 复选框 + 文字（每个独立 group，互不影响）
@@ -862,24 +874,26 @@ struct Settings {
       Checkbox({ name: title, group: title })
         .select(checked)
         .enabled(enabled !== false)
+        .width(20)
+        .height(20)
         .onChange((value: boolean) => {
           onChange(value);
         })
       Text(title)
-        .fontSize(13)
-        .fontColor(enabled !== false ? '#202020' : '#b0b0b0')
+        .fontSize(16)
+        .fontColor(enabled !== false ? '#000000' : '#66000000')
         .margin({ left: 8 })
         .layoutWeight(1)
     }
     .width('100%')
-    .height(28)
+    .height(32)
     .opacity(enabled !== false ? 1 : 0.7)
   }
 
-  /** 行内单选组（多个 Radio 并排） */
+  /** 单选均匀铺开，和稿里的三列/两列一致。 */
   @Builder
-  RadioLine(groupHint: string, selected: number, items: RadioOption[], onChange: (v: number) => void) {
-    Row({ space: 18 }) {
+  RadioSpread(groupHint: string, selected: number, items: RadioOption[], onChange: (v: number) => void) {
+    Row() {
       ForEach(items, (item: RadioOption) => {
         Row() {
           Radio({ value: `${groupHint}_${item.value}`, group: groupHint })
@@ -890,13 +904,16 @@ struct Settings {
               }
             })
           Text(item.label)
-            .fontSize(13)
-            .fontColor('#202020')
-            .margin({ left: 6 })
+            .fontSize(16)
+            .fontColor('#000000')
+            .margin({ left: 8 })
         }
+        .layoutWeight(1)
+        .alignItems(VerticalAlign.Center)
       }, (item: RadioOption) => `${groupHint}_${item.value}`)
     }
     .width('100%')
+    .height(32)
     .alignItems(VerticalAlign.Center)
   }
 
@@ -914,8 +931,8 @@ struct Settings {
           }
         })
       Text(label)
-        .fontSize(13)
-        .fontColor(enabled !== false ? '#202020' : '#b0b0b0')
+        .fontSize(16)
+        .fontColor(enabled !== false ? '#000000' : '#66000000')
         .margin({ left: 8 })
         .layoutWeight(1)
     }
@@ -927,25 +944,31 @@ struct Settings {
     })
   }
 
-  /** 只读路径行。配置目录由沙箱固定，不提供浏览按钮。
-   * 用 Text 而非 TextInput：TextInput 内容过长时直接截断；Text 多行自动换行，
-   * maxLines=3 + 小字号，确保长路径完整可见。 */
+  /** 只读路径。配置目录由沙箱固定，不提供浏览。 */
   @Builder
   FolderLine(label: string, value: string) {
-    Row({ space: 10 }) {
-      Text(label).fontSize(12).fontColor('#404040').width(72)
-      Text(value)
-        .layoutWeight(1)
-        .fontSize(12)
-        .fontColor('#404040')
-        .padding({ left: 6, right: 6, top: 6, bottom: 6 })
-        .backgroundColor('#fff')
-        .border({ width: 1, color: '#b0b0b0' })
-        .borderRadius(2)
-        .maxLines(5)
-        .textAlign(TextAlign.Start)
+    Row({ space: 12 }) {
+      Text(label)
+        .fontSize(16)
+        .fontColor('#000000')
+        .width(64)
+      Row() {
+        Text(value)
+          .width('100%')
+          .fontSize(16)
+          .fontColor('#E6000000')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .layoutWeight(1)
+      .height(40)
+      .padding({ left: 12, right: 12 })
+      .backgroundColor('#FFFFFF')
+      .border({ width: 1, color: '#E5E5E5' })
+      .borderRadius(8)
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .alignItems(VerticalAlign.Top)
+    .alignItems(VerticalAlign.Center)
   }
 }

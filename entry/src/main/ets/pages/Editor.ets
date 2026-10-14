@@ -142,7 +142,7 @@ struct Editor {
           .height(32)
           .fontSize(13)
           .fontColor('#fff')
-          .backgroundColor('#0078d4')
+          .backgroundColor('#0A59F7')
           .onClick(() => {
             this.saveFile();
           })
