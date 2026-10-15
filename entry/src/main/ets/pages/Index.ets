@@ -19,6 +19,7 @@ import { VpnNotification, NotifyState } from '../notification/VpnNotification';
 import { VpnTray, TrayCommand, TrayLinkState } from '../tray/VpnTray';
 import { TrayKeepAlive } from '../tray/TrayKeepAlive';
 import { AppWindows, EXIT_CONFIRM_EVENT, PROFILE_IMPORTED_EVENT, SETTINGS_SAVED_EVENT } from '../common/AppWindows';
+import { theme } from '../common/ThemeManager';
 import { connectionLogPath } from '../common/ProfileLog';
 import {
   SettingsStore,
@@ -54,6 +55,7 @@ interface LogLine {
 @Entry
 @Component
 struct Index {
+  @StorageLink('isDark') @Watch('onThemeChanged') isDark: boolean = false;
   // 配置相关
   @State hasConfig: boolean = false;
   @State configName: string = '';
@@ -920,7 +922,7 @@ struct Index {
     promptAction.showDialog({
       title: 'OpenVPN',
       message: msg,
-      buttons: [{ text: '确定', color: '#0A59F7' }]
+      buttons: [{ text: '确定', color: theme.accentColor }]
     }).catch((e: Object) => {
       hilog.warn(DOMAIN, TAG, 'echo dialog skipped: %{public}s', JSON.stringify(e));
     });
@@ -1167,28 +1169,32 @@ struct Index {
     }, 32);
   }
 
+  private onThemeChanged(): void {
+    this.syncStatusColor();
+  }
+
   private syncStatusColor(): void {
     const text: string = this.statusText;
     if (text.indexOf('失败') >= 0 || text.indexOf('错误') >= 0 || text.indexOf('警告') >= 0) {
-      this.statusColor = '#E84026';
+      this.statusColor = theme.dangerColor;
     } else if (text === '已连接') {
       this.statusColor = '#64BB5C';
     } else if (text.indexOf('连接') >= 0 || text.indexOf('断开中') >= 0) {
-      this.statusColor = '#0A59F7';
+      this.statusColor = theme.accentColor;
     } else {
-      this.statusColor = '#C1C1C1';
+      this.statusColor = this.isDark ? '#8A8A8A' : '#C1C1C1';
     }
   }
 
   /* 日志颜色（参考 Windows OpenVPN GUI） */
   private logColor(level: number): string {
     if (level === 1) {
-      return '#d1242f';  // 错误：红色
+      return theme.logErrorColor;
     }
     if (level === 2) {
-      return '#c67b00';  // 警告：橙色
+      return theme.logWarnColor;
     }
-    return '#000000';    // 普通：黑色
+    return this.isDark ? theme.textColor : theme.textColor;
   }
 
   /** 托盘图标：未连接 / 连接中 / 已连接。 */
@@ -1527,8 +1533,8 @@ struct Index {
         title: 'OpenVPN GUI',
         message: `请按「确定」删除 [${configName}] 连接配置文件的已存密码。`,
         buttons: [
-          { text: '确定', color: '#0A59F7' },
-          { text: '取消', color: '#000000' }
+          { text: '确定', color: theme.accentColor },
+          { text: '取消', color: theme.textColor }
         ]
       }).then((choice: promptAction.ShowDialogSuccessResponse) => {
         if (choice.index !== 0) {
@@ -1666,19 +1672,31 @@ struct Index {
       title: 'OpenVPN GUI',
       message: `名为'${configName}'的配置已存在。您想替换它吗？`,
       buttons: [
-        { text: '是', color: '#0A59F7' },
-        { text: '否', color: '#000000' }
+        { text: '是', color: theme.accentColor },
+        { text: '否', color: theme.textColor }
       ]
     });
     return choice.index === 0;
   }
 
-  /* 导入配置（对齐原版 --import）：文件选择器选 .ovpn → 复制到 config 目录 → 重新扫描 */
+  /** 设置页扩展名。空则用 ovpn，已带点则不再加。 */
+  private configSuffix(): string {
+    const raw: string = (this.appSettings.configExt ?? '').trim().toLowerCase();
+    const ext: string = raw.length > 0 ? raw : 'ovpn';
+    return ext.startsWith('.') ? ext : `.${ext}`;
+  }
+
+  /* 导入配置（对齐原版 --import）：文件选择器按设置的后缀筛选 → 复制到 config 目录 → 重新扫描 */
   private async importConfig(): Promise<void> {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const documentPicker = new picker.DocumentViewPicker(context);
-      const uris: Array<string> = await documentPicker.select({ maxSelectNumber: 1 });
+      const suffix: string = this.configSuffix();
+      const options: picker.DocumentSelectOptions = {
+        maxSelectNumber: 1,
+        fileSuffixFilters: [`配置文件(${suffix})|${suffix}`]
+      };
+      const uris: Array<string> = await documentPicker.select(options);
       if (uris.length === 0) {
         return;  // 用户取消选择
       }
@@ -1737,18 +1755,18 @@ struct Index {
       Text('OvpnLink')
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
-        .fontColor('#E6000000')
+        .fontColor(theme.textColor)
         .width('100%')
 
       Text('没有找到可读取的连接配置文件。')
         .fontSize(16)
-        .fontColor('#E6000000')
+        .fontColor(theme.textColor)
         .width('100%')
         .margin({ top: 16 })
 
       Text(`请使用「导入配置文件...」菜单，或将配置文件复制到「${this.configDir}」。`)
         .fontSize(16)
-        .fontColor('#99000000')
+        .fontColor(theme.secondaryTextColor)
         .width('100%')
         .lineHeight(24)
         .margin({ top: 8 })
@@ -1757,7 +1775,7 @@ struct Index {
         Button('创建配置目录')
           .height(36)
           .fontSize(16)
-          .fontColor('#0A59F7')
+          .fontColor(theme.accentColor)
           .backgroundColor(Color.Transparent)
           .onClick(() => {
             this.createConfigDirectory();
@@ -1769,8 +1787,8 @@ struct Index {
           .width(96)
           .height(36)
           .fontSize(16)
-          .fontColor('#FFFFFF')
-          .backgroundColor('#0A59F7')
+          .fontColor(theme.selectedTextColor)
+          .backgroundColor(theme.accentColor)
           .borderRadius(18)
           .onClick(() => {
             this.showNoConfigDialog = false;
@@ -1781,9 +1799,9 @@ struct Index {
     }
     .width(460)
     .padding(24)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor(theme.contentBgColor)
     .borderRadius(16)
-    .shadow({ radius: 16, color: '#33000000', offsetX: 0, offsetY: 8 })
+    .shadow({ radius: 16, color: theme.shadowColor, offsetX: 0, offsetY: 8 })
   }
 
   // ========== 退出确认（有活动连接时） ==========
@@ -1793,12 +1811,12 @@ struct Index {
       Text('Exit OvpnLink')
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
-        .fontColor('#E6000000')
+        .fontColor(theme.textColor)
         .width('100%')
 
       Text('当前还有活动的连接，您若退出 OpenVPN GUI 该连接将被中断。您确定要退出吗？')
         .fontSize(16)
-        .fontColor('#E6000000')
+        .fontColor(theme.textColor)
         .width('100%')
         .lineHeight(24)
         .margin({ top: 12 })
@@ -1810,7 +1828,7 @@ struct Index {
           .width(88)
           .height(36)
           .fontSize(16)
-          .fontColor('#0A59F7')
+          .fontColor(theme.accentColor)
           .backgroundColor(Color.Transparent)
           .onClick(() => {
             this.cancelExit();
@@ -1820,8 +1838,8 @@ struct Index {
           .width(88)
           .height(36)
           .fontSize(16)
-          .fontColor('#FFFFFF')
-          .backgroundColor('#0A59F7')
+          .fontColor(theme.selectedTextColor)
+          .backgroundColor(theme.accentColor)
           .borderRadius(18)
           .onClick(() => {
             this.confirmExit();
@@ -1832,9 +1850,9 @@ struct Index {
     }
     .width(420)
     .padding(24)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor(theme.contentBgColor)
     .borderRadius(16)
-    .shadow({ radius: 16, color: '#33000000', offsetX: 0, offsetY: 8 })
+    .shadow({ radius: 16, color: theme.shadowColor, offsetX: 0, offsetY: 8 })
   }
 
   // ========== 认证对话框 ==========
@@ -1844,21 +1862,22 @@ struct Index {
 
       Row() {
         Row(){
-          Image($r('app.media.openvpn'))
-            .width(24)
-            .height(24)
+          Image($r('app.media.Logo_Foreground'))
+            .width(40)
+            .height(40)
             .margin({ right: 12 })
             .objectFit(ImageFit.Contain)
 
           Text('OvpnLink')
             .fontSize(16)
             .fontWeight(FontWeight.Medium)
-            .fontColor('#E6000000')
+            .fontColor(theme.textColor)
         }
         Row(){
           Image($r('app.media.Close_Btn'))
             .height(24)
             .width(24)
+            .fillColor(theme.textColor)
             .onClick(()=>{
               this.cancelAuth()
             })
@@ -1872,12 +1891,12 @@ struct Index {
       Text(this.authIsProxy ? this.authCaption : '身份验证')
         .fontSize(24)
         .fontWeight(FontWeight.Bold)
-        .fontColor('rgba(0, 0, 0, 0.9)')
+        .fontColor(theme.textColor)
         .width('100%')
       Column({space:9}){
         Text('用户名')
           .fontSize(16)
-          .fontColor('rgba(0, 0, 0, 0.9)')
+          .fontColor(theme.textColor)
           .width('100%')
           .fontWeight(FontWeight.Normal)
 
@@ -1885,8 +1904,10 @@ struct Index {
           .width('100%')
           .height(40)
           .fontSize(16)
-          .backgroundColor('rgba(0, 0, 0, 0.05)')
-          .placeholderColor('#99000000')
+          .fontColor(theme.textColor)
+          .caretColor(theme.accentColor)
+          .backgroundColor(theme.componentBgColor)
+          .placeholderColor(theme.secondaryTextColor)
           .borderRadius(8)
           .margin({ top: 8 })
           .onChange((value: string) => {
@@ -1897,7 +1918,7 @@ struct Index {
       Column({space:9}) {
         Text('密码')
           .fontSize(16)
-          .fontColor('rgba(0, 0, 0, 0.9)')
+          .fontColor(theme.textColor)
           .width('100%')
           .fontWeight(FontWeight.Normal)
 
@@ -1906,8 +1927,10 @@ struct Index {
           .height(40)
           .fontSize(16)
           .type(this.authPasswordVisible ? InputType.Normal : InputType.Password)
-          .backgroundColor('rgba(0, 0, 0, 0.05)')
-          .placeholderColor('rgba(0, 0, 0, 0.6)')
+          .fontColor(theme.textColor)
+          .caretColor(theme.accentColor)
+          .backgroundColor(theme.componentBgColor)
+          .placeholderColor(theme.secondaryTextColor)
           .onChange((value: string) => {
             this.authPassword = value;
           })
@@ -1916,7 +1939,7 @@ struct Index {
         if (this.appSettings.otpCombine && !this.authIsProxy) {
           Text('OTP 已启用：请在密码后直接输入动态口令（密码+OTP）')
             .fontSize(14)
-            .fontColor('rgba(0, 0, 0, 0.6)')
+            .fontColor(theme.secondaryTextColor)
             .width('100%')
             .margin({ top: 3 })
         }
@@ -1927,6 +1950,7 @@ struct Index {
           Checkbox({ name: 'save' })
             .shape(CheckBoxShape.ROUNDED_SQUARE)
             .select(this.savePassword)
+            .selectedColor(theme.accentColor)
             .width(20)
             .height(20)
             .onChange((value: boolean) => {
@@ -1938,7 +1962,7 @@ struct Index {
 
           Text('保存密码')
             .fontSize(16)
-            .fontColor('rgba(0, 0, 0, 0.9)')
+            .fontColor(theme.textColor)
             .margin({ left: 14 })
         }
         .width('100%')
@@ -1949,13 +1973,13 @@ struct Index {
         if (this.authRetryHint.length > 0) {
           Text(this.authRetryHint)
             .fontSize(16)
-            .fontColor('#E84026')
+            .fontColor(theme.dangerColor)
             .fontWeight(FontWeight.Normal)
             .layoutWeight(1)
         } else if (this.authAutoSeconds > 0) {
           Text(`在${this.authAutoSeconds}秒后自动连接...`)
             .fontSize(16)
-            .fontColor('rgba(0, 0, 0, 0.9)')
+            .fontColor(theme.textColor)
             .fontWeight(FontWeight.Normal)
             .layoutWeight(1)
         } else {
@@ -1966,8 +1990,8 @@ struct Index {
           .width(120)
           .height(40)
           .fontSize(16)
-          .fontColor('rgba(10, 89, 247, 1)')
-          .backgroundColor('rgba(0, 0, 0, 0.05)')
+          .fontColor(theme.accentColor)
+          .backgroundColor(theme.componentBgColor)
           .onClick(() => {
             this.cancelAuth();
           })
@@ -1977,8 +2001,8 @@ struct Index {
           .width(120)
           .height(40)
           .fontSize(16)
-          .fontColor(this.authPassword.length > 0 ? '#FFFFFF' : 'rgba(0, 0, 0, 0.4)')
-          .backgroundColor(this.authPassword.length > 0 ? 'rgba(10, 89, 247, 1)' : 'rgba(0, 0, 0, 0.05)')
+          .fontColor(this.authPassword.length > 0 ? theme.selectedTextColor : theme.mutedTextColor)
+          .backgroundColor(this.authPassword.length > 0 ? theme.accentColor : theme.componentBgColor)
           .enabled(this.authPassword.length > 0)
           .borderRadius(18)
           .margin({ left: 8 })
@@ -1992,9 +2016,9 @@ struct Index {
     }
     .width(470)
     .padding({ left: 22, right: 22, top: 16, bottom: 16 })
-    .backgroundColor('#FFFFFF')
+    .backgroundColor(theme.contentBgColor)
     .borderRadius(16)
-    .shadow({ radius: 16, color: '#33000000', offsetX: 0, offsetY: 8 })
+    .shadow({ radius: 16, color: theme.shadowColor, offsetX: 0, offsetY: 8 })
   }
 
   // ========== 连接窗口 ==========
@@ -2011,7 +2035,7 @@ struct Index {
         Text(`配置文件：${this.configName}`)
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#E6000000')
+          .fontColor(theme.textColor)
           .layoutWeight(1)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -2019,7 +2043,7 @@ struct Index {
       .width('100%')
       .height(48)
       .padding({ left: 16, right: 16 })
-      .border({ width: 1, color: 'rgba(0, 0, 0, 0.05)' })
+      .border({ width: 1, color: theme.hairlineColor })
       .borderRadius(8)
 
       Row() {
@@ -2032,7 +2056,7 @@ struct Index {
 
         Text(`当前状态：${this.statusText}`)
           .fontSize(18)
-          .fontColor('#000000')
+          .fontColor(theme.textColor)
           .fontWeight(FontWeight.Normal)
       }
       .width('100%')
@@ -2056,8 +2080,8 @@ struct Index {
       .width('100%')
       .margin({left: 9, right: 9})
       .layoutWeight(1)
-      .backgroundColor('rgba(10, 89, 247, 0.05)')
-      .border({ width: 1, color: 'rgba(0, 0, 0, 0.05)' })
+      .backgroundColor(theme.accentSoftBgColor)
+      .border({ width: 1, color: theme.hairlineColor })
       .borderRadius(16)
       .scrollBar(BarState.On)
       .align(Alignment.TopStart)
@@ -2075,12 +2099,12 @@ struct Index {
       Row() {
         Text(`接收字节：${this.formatBytes(this.bytesIn)}`)
           .fontSize(16)
-          .fontColor('#000000')
+          .fontColor(theme.textColor)
           .fontWeight(FontWeight.Normal)
 
         Text(`发送字节：${this.formatBytes(this.bytesOut)}`)
           .fontSize(16)
-          .fontColor('#000000')
+          .fontColor(theme.textColor)
           .fontWeight(FontWeight.Normal)
           .margin({ left: 70 })
 
@@ -2088,7 +2112,7 @@ struct Index {
 
         Text(this.versionText)
           .fontSize(16)
-          .fontColor('#000000')
+          .fontColor(theme.textColor)
           .fontWeight(FontWeight.Normal)
       }
       .width('100%')
@@ -2099,8 +2123,8 @@ struct Index {
           .height(48)
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.isConnected || this.isConnecting ? '#000000' : '#66000000')
-          .backgroundColor('rgba(0, 0, 0, 0.05)')
+          .fontColor(this.isConnected || this.isConnecting ? theme.textColor : theme.mutedTextColor)
+          .backgroundColor(theme.componentBgColor)
           .enabled(this.isConnected || this.isConnecting)
           .onClick(() => this.onDisconnect())
           .width(198)
@@ -2110,8 +2134,8 @@ struct Index {
           .height(48)
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.isConnected || this.isConnecting || this.configName.length > 0 ? '#0A59F7' : '#66000000')
-          .backgroundColor('rgba(0, 0, 0, 0.05)')
+          .fontColor(this.isConnected || this.isConnecting || this.configName.length > 0 ? theme.accentColor : theme.mutedTextColor)
+          .backgroundColor(theme.componentBgColor)
           .margin({ left: 35 })
           .enabled(this.isConnected || this.isConnecting || this.configName.length > 0)
           .onClick(() => this.onReconnect())
@@ -2123,9 +2147,9 @@ struct Index {
           .height(48)
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#000000')
+          .fontColor(theme.textColor)
           .backgroundColor(Color.Transparent)
-          .borderColor('rgba(0, 0, 0, 0.05)')
+          .borderColor(theme.hairlineColor)
           .width(120)
           .borderWidth(1)
           .onClick(() => {
@@ -2139,7 +2163,7 @@ struct Index {
     .width('100%')
     .height('100%')
     .padding(15)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor(theme.contentBgColor)
   }
 
   build() {
@@ -2158,7 +2182,7 @@ struct Index {
         }
         .width('100%')
         .height('100%')
-        .backgroundColor('#00000060')
+        .backgroundColor(theme.overlayColor)
         .justifyContent(FlexAlign.Center)
       }
 
@@ -2168,11 +2192,12 @@ struct Index {
         }
         .width('100%')
         .height('100%')
-        .backgroundColor('#00000060')
+        .backgroundColor(theme.overlayColor)
         .justifyContent(FlexAlign.Center)
       }
     }
     .width('100%')
     .height('100%')
+    .backgroundColor(this.isDark ? theme.contentBgColor : theme.contentBgColor)
   }
 }

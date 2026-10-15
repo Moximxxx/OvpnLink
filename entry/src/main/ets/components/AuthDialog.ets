@@ -8,6 +8,8 @@
  * - 保存密码选项
  */
 
+import { theme } from '../common/ThemeManager';
+
 // 认证类型
 export enum AuthType {
   USERNAME_PASSWORD,  // 用户名/密码
@@ -25,6 +27,7 @@ export interface AuthResult {
 
 @CustomDialog
 export struct AuthDialog {
+  @StorageLink('isDark') isDark: boolean = false;
   controller: CustomDialogController;
   authType: AuthType = AuthType.USERNAME_PASSWORD;
   title: string = '身份验证';
@@ -42,7 +45,7 @@ export struct AuthDialog {
     Column({ space: 20 }) {
       // 标题
       Row() {
-        Image($r('app.media.openvpn'))
+        Image($r('app.media.Logo_Foreground'))
           .width(32)
           .height(32)
           .margin({ right: 12 })
@@ -50,7 +53,7 @@ export struct AuthDialog {
         Text(this.title)
           .fontSize(18)
           .fontWeight(FontWeight.Bold)
-          .fontColor('#24292f')
+          .fontColor(theme.textColor)
       }
       .width('100%')
 
@@ -58,7 +61,7 @@ export struct AuthDialog {
       if (this.prompt) {
         Text(this.prompt)
           .fontSize(14)
-          .fontColor('#57606a')
+          .fontColor(theme.secondaryTextColor)
           .width('100%')
       }
 
@@ -79,7 +82,7 @@ export struct AuthDialog {
 
         Text('保存密码')
           .fontSize(14)
-          .fontColor('#24292f')
+          .fontColor(theme.textColor)
           .margin({ left: 8 })
       }
       .width('100%')
@@ -90,8 +93,8 @@ export struct AuthDialog {
           .layoutWeight(1)
           .height(40)
           .fontSize(14)
-          .backgroundColor('#f6f8fa')
-          .fontColor('#24292f')
+          .backgroundColor(theme.componentBgColor)
+          .fontColor(theme.textColor)
           .onClick(() => {
             if (this.onCancel) {
               this.onCancel();
@@ -103,8 +106,8 @@ export struct AuthDialog {
           .layoutWeight(1)
           .height(40)
           .fontSize(14)
-          .backgroundColor('#2da44e')
-          .fontColor('#fffff')
+          .backgroundColor(theme.accentColor)
+          .fontColor(theme.selectedTextColor)
           .onClick(() => {
             const result: AuthResult = {
               username: this.username,
@@ -122,7 +125,7 @@ export struct AuthDialog {
       .width('100%')
     }
     .padding(24)
-    .backgroundColor('#fffff')
+    .backgroundColor(this.isDark ? theme.contentBgColor : theme.contentBgColor)
     .borderRadius(12)
   }
 
@@ -134,7 +137,7 @@ export struct AuthDialog {
         Text('用户名')
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#24292f')
+          .fontColor(theme.textColor)
           .width('100%')
 
         TextInput({ placeholder: '请输入用户名', text: this.username })
@@ -152,7 +155,7 @@ export struct AuthDialog {
         Text('密码')
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#24292f')
+          .fontColor(theme.textColor)
           .width('100%')
 
         Row() {
@@ -172,7 +175,7 @@ export struct AuthDialog {
             .width(40)
             .height(40)
             .fontSize(18)
-            .backgroundColor('#f6f8fa')
+            .backgroundColor(theme.componentBgColor)
             .position({ x: '100%', y: 0 })
             .translate({ x: -40 })
             .onClick(() => {
@@ -192,7 +195,7 @@ export struct AuthDialog {
       Text('私钥口令')
         .fontSize(13)
         .fontWeight(FontWeight.Medium)
-        .fontColor('#24292f')
+        .fontColor(theme.textColor)
         .width('100%')
 
       TextInput({

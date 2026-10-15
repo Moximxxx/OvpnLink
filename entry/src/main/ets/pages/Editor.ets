@@ -11,6 +11,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { router } from '@kit.ArkUI';
 import fs from '@ohos.file.fs';
 import { promptAction } from '@kit.ArkUI';
+import { theme } from '../common/ThemeManager';
 
 const DOMAIN = 0x0001;
 const TAG = 'OpenVpnEditor';
@@ -19,6 +20,7 @@ const TAG = 'OpenVpnEditor';
 @Entry
 @Component
 struct Editor {
+  @StorageLink('isDark') isDark: boolean = false;
   @State content: string = '';
   @State filePath: string = '';
   @State fileName: string = '';
@@ -77,8 +79,8 @@ struct Editor {
         title: '未保存的更改',
         message: '内容已修改但未保存，是否保存？',
         buttons: [
-          { text: '放弃', color: '#ff0000' },
-          { text: '保存', color: '#2da44e' }
+          { text: '放弃', color: theme.dangerColor },
+          { text: '保存', color: '#64BB5C' }
         ]
       }).then((result: promptAction.ShowDialogSuccessResponse) => {
         if (result.index === 1) {
@@ -100,8 +102,8 @@ struct Editor {
         Button('← 返回')
           .height(32)
           .fontSize(13)
-          .backgroundColor('#f0f0f0')
-          .fontColor('#202020')
+          .backgroundColor(theme.componentBgColor)
+          .fontColor(theme.textColor)
           .onClick(() => {
             this.backPage();
           })
@@ -109,21 +111,21 @@ struct Editor {
         Text(this.fileName)
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#202020')
+          .fontColor(theme.textColor)
           .layoutWeight(1)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
 
         Text(this.dirty ? '*' : '')
           .fontSize(16)
-          .fontColor('#d9534f')
+          .fontColor(theme.dangerColor)
 
         Button('A-')
           .width(60)
           .height(32)
           .fontSize(12)
-          .backgroundColor('#f0f0f0')
-          .fontColor('#202020')
+          .backgroundColor(theme.componentBgColor)
+          .fontColor(theme.textColor)
           .onClick(() => {
             this.fontSize = Math.max(10, this.fontSize - 2);
           })
@@ -132,8 +134,8 @@ struct Editor {
           .width(60)
           .height(32)
           .fontSize(12)
-          .backgroundColor('#f0f0f0')
-          .fontColor('#202020')
+          .backgroundColor(theme.componentBgColor)
+          .fontColor(theme.textColor)
           .onClick(() => {
             this.fontSize = Math.min(20, this.fontSize + 2);
           })
@@ -141,16 +143,16 @@ struct Editor {
         Button('保存')
           .height(32)
           .fontSize(13)
-          .fontColor('#fff')
-          .backgroundColor('#0A59F7')
+          .fontColor(theme.selectedTextColor)
+          .backgroundColor(theme.accentColor)
           .onClick(() => {
             this.saveFile();
           })
       }
       .width('100%')
       .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-      .backgroundColor('#fafafa')
-      .border({ width: { bottom: 1 }, color: '#dcdcdc' })
+      .backgroundColor(theme.contentBgColor)
+      .border({ width: { bottom: 1 }, color: theme.borderColor })
 
       // ============ 编辑区（等宽字体可滚动） ============
       TextArea({ text: this.content, placeholder: '配置文件内容...' })
@@ -158,7 +160,10 @@ struct Editor {
         .width('100%')
         .fontSize(this.fontSize)
         .fontFamily('monospace')
-        .backgroundColor('#fff')
+        .fontColor(theme.textColor)
+        .placeholderColor(theme.secondaryTextColor)
+        .caretColor(theme.accentColor)
+        .backgroundColor(theme.contentBgColor)
         .onChange((value: string) => {
           this.content = value;
           this.dirty = true;
@@ -166,6 +171,6 @@ struct Editor {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#f3f3f3')
+    .backgroundColor(this.isDark ? theme.pageBgColor : theme.pageBgColor)
   }
 }

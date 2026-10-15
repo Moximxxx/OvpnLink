@@ -1,8 +1,9 @@
-import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { BusinessError, emitter } from '@kit.BasicServicesKit';
 import { AppWindows, EXIT_CONFIRM_EVENT } from '../common/AppWindows';
+import { ThemeManager } from '../common/ThemeManager';
 import { TrayKeepAlive } from '../tray/TrayKeepAlive';
 
 const DOMAIN = 0x0000;
@@ -28,7 +29,12 @@ const CLI_COMMAND_EVENT: number = 0x10001;
  *   rescan                重新扫描配置
  */
 export default class EntryAbility extends UIAbility {
+  private appliedColorMode: ConfigurationConstant.ColorMode | undefined = undefined;
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.appliedColorMode = this.context.config.colorMode;
+    AppStorage.setOrCreate('colorMode', this.appliedColorMode);
+    ThemeManager.getInstance().init();
     try {
       this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
     } catch (err) {
@@ -205,5 +211,14 @@ export default class EntryAbility extends UIAbility {
   onBackground(): void {
     // Ability has back to background
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onBackground');
+  }
+
+  onConfigurationUpdate(newConfig: Configuration): void {
+    if (this.appliedColorMode === newConfig.colorMode) {
+      return;
+    }
+    this.appliedColorMode = newConfig.colorMode;
+    AppStorage.setOrCreate('colorMode', newConfig.colorMode);
+    ThemeManager.getInstance().applyColorMode(newConfig.colorMode);
   }
 }
