@@ -1,7 +1,7 @@
 {
   "layered-image":
   {
-    "background" : "$media:background",
-    "foreground" : "$media:foreground"
+    "background" : "$media:Logo_Background",
+    "foreground" : "$media:Logo_Foreground"
   }
 }

@@ -12,6 +12,7 @@ import util from '@ohos.util';
 import fs from '@ohos.file.fs';
 import { SettingsStore, VpnSettings } from '../common/SettingsStore';
 import { AppWindows, PROFILE_IMPORTED_EVENT } from '../common/AppWindows';
+import { theme } from '../common/ThemeManager';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'ImportProfile';
@@ -21,6 +22,7 @@ const PROFILE: string = '# OVPN_ACCESS_SERVER_PROFILE=';
 @Entry
 @Component
 struct ImportProfile {
+  @StorageLink('isDark') isDark: boolean = false;
   @StorageLink('importKind') importKind: string = 'url';
   @State urlText: string = '';
   @State username: string = '';
@@ -267,8 +269,8 @@ struct ImportProfile {
         title: 'OpenVPN GUI',
         message: `名为'${base}'的配置已存在。您想替换它吗？`,
         buttons: [
-          { text: '是', color: '#0A59F7' },
-          { text: '否', color: '#000000' }
+          { text: '是', color: theme.accentColor },
+          { text: '否', color: theme.textColor }
         ]
       });
       if (choice.index !== 0) {
@@ -290,7 +292,7 @@ struct ImportProfile {
           Text(this.importKind === 'as' ? '从 Access Server 导入' : '从 URL 导入')
             .fontSize(20)
             .fontWeight(FontWeight.Bold)
-            .fontColor('#E6000000')
+            .fontColor(theme.textColor)
         }
         .layoutWeight(1)
         .height('100%')
@@ -300,67 +302,89 @@ struct ImportProfile {
             AppWindows.startMoveImport();
           }
         })
-        Text('×')
-          .fontSize(22)
-          .fontColor('#606060')
-          .width(36)
-          .height(36)
-          .textAlign(TextAlign.Center)
-          .onClick(() => {
-            this.closePage();
-          })
+        Row(){
+          Image($r('app.media.Close_Btn'))
+            .height(24)
+            .width(24)
+            .fillColor(theme.textColor)
+            .onClick(() => {
+              this.closePage();
+            })
+        }.height('100%')
       }
       .width('100%')
       .height(56)
-      .padding({ left: 24, right: 8 })
+      .padding({ left: 24, right: 24 })
       .alignItems(VerticalAlign.Center)
-      .backgroundColor('#FFFFFF')
+      .backgroundColor(theme.contentBgColor)
 
-      Column({ space: 10 }) {
-        Text(this.importKind === 'as' ? '服务地址' : '配置URL')
-          .fontSize(16)
-          .fontColor('#000000')
-          .width('100%')
-        TextInput({ text: this.urlText, placeholder: this.importKind === 'as' ? 'vpn.example.com' : 'https://example.com/profile.ovpn' })
-          .width('100%')
-          .height(36)
-          .onChange((value: string) => {
-            this.urlText = value;
-          })
+      Column({ space: 28 }) {
+        Column({space:9}){
+          Text(this.importKind === 'as' ? '服务地址' : '配置URL')
+            .fontSize(16)
+            .fontColor(theme.textColor)
+            .width('100%')
+          TextInput({ text: this.urlText, placeholder: this.importKind === 'as' ? 'vpn.example.com' : 'https://example.com/profile.ovpn' })
+            .width('100%')
+            .height(36)
+            .fontColor(theme.textColor)
+            .placeholderColor(theme.secondaryTextColor)
+            .caretColor(theme.accentColor)
+            .backgroundColor(theme.inputBgColor)
+            .borderRadius(8)
+            .onChange((value: string) => {
+              this.urlText = value;
+            })
+        }
 
-        Text('用户名')
-          .fontSize(16)
-          .fontColor('#000000')
-          .width('100%')
-        TextInput({ text: this.username, placeholder: '用户名' })
-          .width('100%')
-          .height(36)
-          .onChange((value: string) => {
-            this.username = value;
-          })
+        Column({space:9}){
+          Text('用户名')
+            .fontSize(16)
+            .fontColor(theme.textColor)
+            .width('100%')
+          TextInput({ text: this.username, placeholder: '用户名' })
+            .width('100%')
+            .height(36)
+            .fontColor(theme.textColor)
+            .placeholderColor(theme.secondaryTextColor)
+            .caretColor(theme.accentColor)
+            .backgroundColor(theme.inputBgColor)
+            .borderRadius(8)
+            .onChange((value: string) => {
+              this.username = value;
+            })
+        }
 
-        Text('密码')
-          .fontSize(16)
-          .fontColor('#000000')
-          .width('100%')
-        TextInput({ text: this.password, placeholder: '密码' })
-          .type(InputType.Password)
-          .width('100%')
-          .height(36)
-          .onChange((value: string) => {
-            this.password = value;
-          })
+        Column({space:9}){
+          Text('密码')
+            .fontSize(16)
+            .fontColor(theme.textColor)
+            .width('100%')
+          TextInput({ text: this.password, placeholder: '密码' })
+            .type(InputType.Password)
+            .width('100%')
+            .height(36)
+            .fontColor(theme.textColor)
+            .placeholderColor(theme.secondaryTextColor)
+            .caretColor(theme.accentColor)
+            .backgroundColor(theme.inputBgColor)
+            .borderRadius(8)
+            .onChange((value: string) => {
+              this.password = value;
+            })
+        }
 
         if (this.importKind === 'as') {
           Row() {
             Checkbox()
               .select(this.autologin)
+              .selectedColor(theme.accentColor)
               .onChange((value: boolean) => {
                 this.autologin = value;
               })
             Text('自动登录')
               .fontSize(16)
-              .fontColor('#000000')
+              .fontColor(theme.textColor)
               .margin({ left: 8 })
           }
           .width('100%')
@@ -368,7 +392,7 @@ struct ImportProfile {
 
         Text(this.message)
           .fontSize(12)
-          .fontColor('#a04040')
+          .fontColor(theme.dangerColor)
           .width('100%')
           .maxLines(2)
       }
@@ -380,21 +404,22 @@ struct ImportProfile {
       Row({ space: 8 }) {
         Blank()
         Button('取消')
-          .width(88)
-          .height(36)
+          .width(120)
+          .height(40)
           .fontSize(16)
-          .fontColor('#0A59F7')
-          .backgroundColor(Color.Transparent)
+          .fontColor(theme.accentColor)
+          .backgroundColor(theme.componentBgColor)
           .onClick(() => {
             this.closePage();
           })
+          .borderRadius(8)
         Button('确定')
-          .width(88)
-          .height(36)
+          .width(120)
+          .height(40)
           .fontSize(16)
-          .fontColor('#FFFFFF')
-          .backgroundColor('#0A59F7')
-          .borderRadius(18)
+          .fontColor(theme.selectedTextColor)
+          .backgroundColor(theme.accentColor)
+          .borderRadius(8)
           .enabled(!this.busy)
           .onClick(() => {
             this.onConfirm();
@@ -404,7 +429,6 @@ struct ImportProfile {
       .padding({ left: 24, right: 24, top: 8, bottom: 16 })
     }
     .width('100%')
-    .height('100%')
-    .backgroundColor('#FFFFFF')
+    .backgroundColor(this.isDark ? theme.contentBgColor : theme.contentBgColor)
   }
 }

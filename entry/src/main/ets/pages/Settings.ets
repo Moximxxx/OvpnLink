@@ -1,10 +1,10 @@
 /**
  * Settings.ets
- * 设置页面。字段对齐原版 OpenVPN GUI（settings.c），版式按 CoDesign 四页：
+ * 设置页面。字段对齐原版 OpenVPN GUI（settings.c），版式四页：
  *   - 常规：偏好设置 / 显示通知 / 持久连接 / 自动重启与 OTP
  *   - 代理：代理模式 + 手动代理配置
  *   - 高级：配置文件 / 管理界面与菜单视图 / 消息展示
- *   - 关于：三张介绍卡片
+ *   - 关于：三张介绍卡片，下面是隐私与权限
  *
  * 手动代理里第二项稿面写成「手动」，实际仍是 SOCKS，避免和「手动设置」搞混。
  * 密码框稿面标签误写成「用户名」，这里用「密码」（占位和眼睛图标都是密码）。
@@ -25,11 +25,13 @@ import {
   defaultSettings
 } from '../common/SettingsStore';
 import { AppWindows, SETTINGS_SAVED_EVENT } from '../common/AppWindows';
+import { theme } from '../common/ThemeManager';
 
 const DOMAIN = 0x0001;
 const TAG = 'OpenVpnSettings';
-/** 关于页蓝字统一打开的网页 */
-const ABOUT_PAGE_URL: string = 'https://developer.huawei.com/consumer/cn/';
+/** 应用市场托管的本应用隐私政策 */
+const PRIVACY_URL: string =
+  'https://agreement-drcn.hispace.dbankcloud.cn/index.html?lang=zh&agreementId=2060860288864934592';
 
 /** 单选组选项 */
 interface RadioOption {
@@ -40,6 +42,7 @@ interface RadioOption {
 @Entry
 @Component
 struct Settings {
+  @StorageLink('isDark') isDark: boolean = false;
   @State settings: VpnSettings = defaultSettings();
   @State currentTab: number = 0;
   @State loaded: boolean = false;
@@ -98,8 +101,8 @@ struct Settings {
     AppWindows.closeSettings();
   }
 
-  /** 关于页蓝字：用系统浏览器打开固定网页 */
-  private openAboutInBrowser(): void {
+  /** 用系统浏览器打开给定网址 */
+  private openInBrowser(url: string): void {
     const hostCtx = this.getUIContext().getHostContext();
     if (hostCtx === undefined || hostCtx === null) {
       return;
@@ -108,10 +111,10 @@ struct Settings {
     const want: Want = {
       action: 'ohos.want.action.viewData',
       entities: ['entity.system.browsable'],
-      uri: ABOUT_PAGE_URL
+      uri: url
     };
     context.startAbility(want).catch((e: Error) => {
-      hilog.error(DOMAIN, TAG, 'openAboutInBrowser failed: %{public}s', JSON.stringify(e));
+      hilog.error(DOMAIN, TAG, 'openInBrowser failed: %{public}s', JSON.stringify(e));
     });
   }
 
@@ -127,7 +130,7 @@ struct Settings {
       },
       secondaryButton: {
         value: '确定清除',
-        fontColor: '#E84026',
+        fontColor: theme.dangerColor,
         action: () => {
           this.doClearCredentials();
         }
@@ -171,8 +174,8 @@ struct Settings {
       .layoutWeight(1)
       .barMode(BarMode.Fixed)
       .barHeight(48)
-      .barBackgroundColor('#FFFFFF')
-      .backgroundColor('#F1F3F5')
+      .barBackgroundColor(theme.contentBgColor)
+      .backgroundColor(theme.pageBgColor)
       .onChange((index: number) => {
         this.currentTab = index;
       })
@@ -184,8 +187,8 @@ struct Settings {
           .width(96)
           .height(40)
           .fontSize(16)
-          .fontColor('#0A59F7')
-          .backgroundColor('#FFFFFF')
+          .fontColor(theme.accentColor)
+          .backgroundColor(theme.contentBgColor)
           .borderRadius(8)
           .onClick(() => {
             this.closePage();
@@ -195,8 +198,8 @@ struct Settings {
           .width(96)
           .height(40)
           .fontSize(16)
-          .fontColor('#FFFFFF')
-          .backgroundColor('#0A59F7')
+          .fontColor(theme.selectedTextColor)
+          .backgroundColor(theme.accentColor)
           .borderRadius(8)
           .onClick(() => {
             this.saveSettings();
@@ -204,11 +207,11 @@ struct Settings {
       }
       .width('100%')
       .padding({ left: 24, right: 24, top: 8, bottom: 20 })
-      .backgroundColor('#F1F3F5')
+      .backgroundColor(theme.pageBgColor)
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#F1F3F5')
+    .backgroundColor(this.isDark ? theme.pageBgColor : theme.pageBgColor)
   }
 
   @Builder
@@ -226,7 +229,7 @@ struct Settings {
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Auto)
-    .backgroundColor('#F1F3F5')
+    .backgroundColor(theme.pageBgColor)
   }
 
   @Builder
@@ -234,7 +237,7 @@ struct Settings {
     Column({ space: 8 }) {
       Text('偏好设置')
         .fontSize(20)
-        .fontColor('#000000')
+        .fontColor(theme.textColor)
         .fontWeight(FontWeight.Bold)
         .width('100%')
         .margin({ bottom: 4 })
@@ -252,7 +255,7 @@ struct Settings {
             })
           Text('静默连接')
             .fontSize(16)
-            .fontColor('#000000')
+            .fontColor(theme.textColor)
             .margin({ left: 8 })
         }
         .layoutWeight(1)
@@ -261,9 +264,9 @@ struct Settings {
         Button('清除保存的数据')
           .height(32)
           .fontSize(16)
-          .fontColor('#E84026')
+          .fontColor(theme.dangerColor)
           .fontWeight(FontWeight.Medium)
-          .backgroundColor('#F1F3F5')
+          .backgroundColor(theme.pageBgColor)
           .borderRadius(8)
           .padding({ left: 12, right: 12 })
           .onClick(() => {
@@ -275,7 +278,7 @@ struct Settings {
     }
     .width('100%')
     .padding(20)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor(theme.contentBgColor)
     .borderRadius(16)
     .alignItems(HorizontalAlign.Start)
   }
@@ -285,7 +288,7 @@ struct Settings {
     Column({ space: 12 }) {
       Text('显示通知')
         .fontSize(20)
-        .fontColor('#000000')
+        .fontColor(theme.textColor)
         .fontWeight(FontWeight.Bold)
         .width('100%')
       this.RadioSpread('showNotif', this.settings.showNotification, [
@@ -296,7 +299,7 @@ struct Settings {
     }
     .width('100%')
     .padding(20)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor(theme.contentBgColor)
     .borderRadius(16)
     .alignItems(HorizontalAlign.Start)
   }
@@ -307,7 +310,7 @@ struct Settings {
     Column({ space: 12 }) {
       Text('持久连接')
         .fontSize(20)
-        .fontColor('#000000')
+        .fontColor(theme.textColor)
         .fontWeight(FontWeight.Bold)
         .width('100%')
       this.RadioSpread('persist', this.settings.persistentConn, [
@@ -318,7 +321,7 @@ struct Settings {
     }
     .width('100%')
     .padding(20)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor(theme.contentBgColor)
     .borderRadius(16)
     .alignItems(HorizontalAlign.Start)
   }
@@ -336,7 +339,7 @@ struct Settings {
       Column()
         .width(1)
         .height(20)
-        .backgroundColor('#33000000')
+        .backgroundColor(theme.borderColor)
 
       Column() {
         this.CheckRow('提示输入 OTP 并与密码结合', this.settings.otpCombine, (v: boolean) => {
@@ -348,7 +351,7 @@ struct Settings {
     }
     .width('100%')
     .padding({ left: 20, right: 20, top: 16, bottom: 16 })
-    .backgroundColor('#FFFFFF')
+    .backgroundColor(theme.contentBgColor)
     .borderRadius(16)
     .alignItems(VerticalAlign.Center)
   }
@@ -360,7 +363,7 @@ struct Settings {
         Column({ space: 10 }) {
           Text('代理模式')
             .fontSize(20)
-            .fontColor('#000000')
+            .fontColor(theme.textColor)
             .fontWeight(FontWeight.Bold)
             .width('100%')
             .margin({ bottom: 4 })
@@ -376,14 +379,14 @@ struct Settings {
         }
         .width('100%')
         .padding(20)
-        .backgroundColor('#FFFFFF')
+        .backgroundColor(theme.contentBgColor)
         .borderRadius(16)
         .alignItems(HorizontalAlign.Start)
 
         Column({ space: 12 }) {
           Text('手动代理配置')
             .fontSize(20)
-            .fontColor('#000000')
+            .fontColor(theme.textColor)
             .fontWeight(FontWeight.Bold)
             .width('100%')
 
@@ -424,23 +427,26 @@ struct Settings {
             Row({ space: 12 }) {
               Text('地址')
                 .fontSize(16)
-                .fontColor('#000000')
+                .fontColor(theme.textColor)
                 .width(64)
               TextInput({ text: this.settings.proxyServer, placeholder: '请输入代理服务器地址' })
                 .layoutWeight(1)
                 .height(40)
                 .fontSize(16)
-                .placeholderColor('#99000000')
+                .placeholderColor(theme.secondaryTextColor)
                 .enabled(this.settings.proxyMode === ProxyMode.MANUAL)
-                .backgroundColor('#FFFFFF')
+                .backgroundColor(theme.contentBgColor)
                 .borderRadius(8)
-                .border({ width: 1, color: '#E5E5E5' })
+                .border({ width: 1, color: theme.borderColor })
+                .fontColor(theme.textColor)
+                .caretColor(theme.accentColor)
+                .backgroundColor(theme.inputBgColor)
                 .onChange((v: string) => {
                   this.settings.proxyServer = v;
                 })
               Text('端口')
                 .fontSize(16)
-                .fontColor('#000000')
+                .fontColor(theme.textColor)
                 .margin({ left: 8 })
               TextInput({ text: this.settings.proxyPort.toString() })
                 .width(140)
@@ -448,9 +454,12 @@ struct Settings {
                 .fontSize(16)
                 .type(InputType.Number)
                 .enabled(this.settings.proxyMode === ProxyMode.MANUAL)
-                .backgroundColor('#FFFFFF')
+                .backgroundColor(theme.contentBgColor)
                 .borderRadius(8)
-                .border({ width: 1, color: '#E5E5E5' })
+                .border({ width: 1, color: theme.borderColor })
+                .fontColor(theme.textColor)
+                .caretColor(theme.accentColor)
+                .backgroundColor(theme.inputBgColor)
                 .onChange((v: string) => {
                   const n: number = parseInt(v, 10);
                   if (!Number.isNaN(n)) {
@@ -464,35 +473,41 @@ struct Settings {
             Row({ space: 12 }) {
               Text('用户名')
                 .fontSize(16)
-                .fontColor('#000000')
+                .fontColor(theme.textColor)
                 .width(64)
               TextInput({ text: this.settings.proxyUsername, placeholder: '请输入用户名' })
                 .layoutWeight(1)
                 .height(40)
                 .fontSize(16)
-                .placeholderColor('#99000000')
+                .placeholderColor(theme.secondaryTextColor)
                 .enabled(this.settings.proxyMode === ProxyMode.MANUAL)
-                .backgroundColor('#FFFFFF')
+                .backgroundColor(theme.contentBgColor)
                 .borderRadius(8)
-                .border({ width: 1, color: '#E5E5E5' })
+                .border({ width: 1, color: theme.borderColor })
+                .fontColor(theme.textColor)
+                .caretColor(theme.accentColor)
+                .backgroundColor(theme.inputBgColor)
                 .onChange((v: string) => {
                   this.settings.proxyUsername = v;
                 })
               Text('密码')
                 .fontSize(16)
-                .fontColor('#000000')
+                .fontColor(theme.textColor)
                 .margin({ left: 8 })
               TextInput({ text: this.settings.proxyPassword, placeholder: '请输入密码' })
                 .layoutWeight(1)
                 .height(40)
                 .fontSize(16)
-                .placeholderColor('#99000000')
+                .placeholderColor(theme.secondaryTextColor)
                 .type(InputType.Password)
                 .showPasswordIcon(true)
                 .enabled(this.settings.proxyMode === ProxyMode.MANUAL)
-                .backgroundColor('#FFFFFF')
+                .backgroundColor(theme.contentBgColor)
                 .borderRadius(8)
-                .border({ width: 1, color: '#E5E5E5' })
+                .border({ width: 1, color: theme.borderColor })
+                .fontColor(theme.textColor)
+                .caretColor(theme.accentColor)
+                .backgroundColor(theme.inputBgColor)
                 .onChange((v: string) => {
                   this.settings.proxyPassword = v;
                 })
@@ -503,7 +518,7 @@ struct Settings {
           .width('100%')
           .padding(16)
           .borderRadius(16)
-          .backgroundColor(this.settings.proxyMode === ProxyMode.MANUAL ? Color.Transparent : '#0D000000')
+          .backgroundColor(this.settings.proxyMode === ProxyMode.MANUAL ? Color.Transparent : theme.disabledFillColor)
           .alignItems(HorizontalAlign.Start)
           .enabled(this.settings.proxyMode === ProxyMode.MANUAL)
           .opacity(this.settings.proxyMode === ProxyMode.MANUAL ? 1 : 0.45)
@@ -511,7 +526,7 @@ struct Settings {
         }
         .width('100%')
         .padding(20)
-        .backgroundColor('#FFFFFF')
+        .backgroundColor(theme.contentBgColor)
         .borderRadius(16)
         .alignItems(HorizontalAlign.Start)
       }
@@ -521,7 +536,7 @@ struct Settings {
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Auto)
-    .backgroundColor('#F1F3F5')
+    .backgroundColor(theme.pageBgColor)
   }
 
   @Builder
@@ -538,7 +553,7 @@ struct Settings {
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Auto)
-    .backgroundColor('#F1F3F5')
+    .backgroundColor(theme.pageBgColor)
   }
 
   @Builder
@@ -546,22 +561,25 @@ struct Settings {
     Column({ space: 16 }) {
       Text('配置文件')
         .fontSize(20)
-        .fontColor('#000000')
+        .fontColor(theme.textColor)
         .fontWeight(FontWeight.Bold)
         .width('100%')
       this.FolderLine('文件夹', this.settings.configDir)
       Row({ space: 12 }) {
         Text('扩展名')
           .fontSize(16)
-          .fontColor('#000000')
+          .fontColor(theme.textColor)
           .width(64)
         TextInput({ text: this.settings.configExt })
           .layoutWeight(1)
           .height(40)
           .fontSize(16)
-          .backgroundColor('#FFFFFF')
+          .backgroundColor(theme.contentBgColor)
           .borderRadius(8)
-          .border({ width: 1, color: '#E5E5E5' })
+          .border({ width: 1, color: theme.borderColor })
+          .fontColor(theme.textColor)
+          .caretColor(theme.accentColor)
+          .backgroundColor(theme.inputBgColor)
           .onChange((v: string) => {
             this.settings.configExt = v;
           })
@@ -571,7 +589,7 @@ struct Settings {
     }
     .width('100%')
     .padding(20)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor(theme.contentBgColor)
     .borderRadius(16)
     .alignItems(HorizontalAlign.Start)
   }
@@ -583,21 +601,24 @@ struct Settings {
       Column({ space: 16 }) {
         Text('管理界面')
           .fontSize(20)
-          .fontColor('#000000')
+          .fontColor(theme.textColor)
           .fontWeight(FontWeight.Bold)
           .width('100%')
         Row({ space: 12 }) {
           Text('端口偏移')
             .fontSize(16)
-            .fontColor('#000000')
+            .fontColor(theme.textColor)
           TextInput({ text: this.settings.mgmtPortOffset.toString() })
             .width(120)
             .height(40)
             .fontSize(16)
             .type(InputType.Number)
-            .backgroundColor('#FFFFFF')
+            .backgroundColor(theme.contentBgColor)
             .borderRadius(8)
-            .border({ width: 1, color: '#E5E5E5' })
+            .border({ width: 1, color: theme.borderColor })
+            .fontColor(theme.textColor)
+            .caretColor(theme.accentColor)
+            .backgroundColor(theme.inputBgColor)
             .onChange((v: string) => {
               const n: number = parseInt(v, 10);
               if (!Number.isNaN(n)) {
@@ -614,7 +635,7 @@ struct Settings {
       Column({ space: 16 }) {
         Text('配置菜单视图')
           .fontSize(20)
-          .fontColor('#000000')
+          .fontColor(theme.textColor)
           .fontWeight(FontWeight.Bold)
           .width('100%')
         this.RadioSpread('menuView', this.settings.menuView, [
@@ -628,7 +649,7 @@ struct Settings {
     }
     .width('100%')
     .padding(20)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor(theme.contentBgColor)
     .borderRadius(16)
     .alignItems(VerticalAlign.Top)
   }
@@ -639,7 +660,7 @@ struct Settings {
     Column({ space: 16 }) {
       Text('消息展示')
         .fontSize(20)
-        .fontColor('#000000')
+        .fontColor(theme.textColor)
         .fontWeight(FontWeight.Bold)
         .width('100%')
       this.RadioSpread('msgDisplay', this.settings.messageDisplay, [
@@ -650,15 +671,18 @@ struct Settings {
       Row({ space: 12 }) {
         Text('重要的消息会被静音：')
           .fontSize(16)
-          .fontColor('#E6000000')
+          .fontColor(theme.textColor)
         TextInput({ text: this.settings.repeatMsgMuteHours.toString() })
           .width(88)
           .height(40)
           .fontSize(16)
           .type(InputType.Number)
-          .backgroundColor('#FFFFFF')
+          .backgroundColor(theme.contentBgColor)
           .borderRadius(8)
-          .border({ width: 1, color: '#E5E5E5' })
+          .border({ width: 1, color: theme.borderColor })
+          .fontColor(theme.textColor)
+          .caretColor(theme.accentColor)
+          .backgroundColor(theme.inputBgColor)
           .onChange((v: string) => {
             const n: number = parseInt(v, 10);
             if (!Number.isNaN(n)) {
@@ -667,14 +691,14 @@ struct Settings {
           })
         Text('小时')
           .fontSize(16)
-          .fontColor('#000000')
+          .fontColor(theme.textColor)
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
     .padding(20)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor(theme.contentBgColor)
     .borderRadius(16)
     .alignItems(HorizontalAlign.Start)
   }
@@ -685,7 +709,7 @@ struct Settings {
       Column({ space: 16 }) {
         Row({ space: 16 }) {
           Stack() {
-            Image($r('app.media.openvpn'))
+            Image($r('app.media.Logo_Foreground'))
               .width(40)
               .height(40)
               .objectFit(ImageFit.Contain)
@@ -693,34 +717,34 @@ struct Settings {
           .width(56)
           .height(56)
           .borderRadius(12)
-          .backgroundColor('#FFFFFF')
-          .border({ width: 1, color: '#F0F0F0' })
+          .backgroundColor(theme.contentBgColor)
+          .border({ width: 1, color: theme.hairlineColor })
 
           Column({ space: 4 }) {
             Text('OvpnLink — 基于 OpenVPN 的鸿蒙客户端')
               .fontSize(16)
               .fontWeight(FontWeight.Bold)
-              .fontColor('#000000')
+              .fontColor(theme.textColor)
               .width('100%')
             Text('版权所有（C）2004-2005 Mathias Sundman <info@openvpn.se>')
               .fontSize(14)
-              .fontColor('#99000000')
+              .fontColor(theme.secondaryTextColor)
               .width('100%')
             Text('版权所有（C）2008-2014 Heiko Hund <heikoh@users.sf.net>')
               .fontSize(14)
-              .fontColor('#99000000')
+              .fontColor(theme.secondaryTextColor)
               .width('100%')
             Text('版权所有（C）2012-2026 OpenVPN GUI 贡献者')
               .fontSize(14)
-              .fontColor('#99000000')
+              .fontColor(theme.secondaryTextColor)
               .width('100%')
             Text('https://github.com/OpenVPN/openvpn-gui/')
               .fontSize(14)
-              .fontColor('#0A59F7')
+              .fontColor(theme.accentColor)
               .width('100%')
               .margin({ top: 2 })
               .onClick(() => {
-                this.openAboutInBrowser();
+                this.openInBrowser('https://github.com/OpenVPN/openvpn-gui/');
               })
           }
           .layoutWeight(1)
@@ -728,7 +752,7 @@ struct Settings {
         }
         .width('100%')
         .padding(20)
-        .backgroundColor('#FFFFFF')
+        .backgroundColor(theme.contentBgColor)
         .borderRadius(16)
         .alignItems(VerticalAlign.Top)
 
@@ -739,23 +763,23 @@ struct Settings {
             Text('OpenVPN v2.7.6')
               .fontSize(16)
               .fontWeight(FontWeight.Bold)
-              .fontColor('#000000')
+              .fontColor(theme.textColor)
               .width('100%')
             Text('是一套可以安全地通过单一 TCP/UDP 端口在 IP 网络建立隧道的应用程序。它支持 SSL/TLS 为基础的连接验证与密钥交换、封包加密、封包验证、以及封包压缩。')
               .fontSize(14)
-              .fontColor('#99000000')
+              .fontColor(theme.secondaryTextColor)
               .width('100%')
             Text('版权所有（C）2002-2026 OpenVPN Technologies, Inc <info@openvpn.net>')
               .fontSize(14)
-              .fontColor('#99000000')
+              .fontColor(theme.secondaryTextColor)
               .width('100%')
               .margin({ top: 2 })
             Text('https://openvpn.net/')
               .fontSize(14)
-              .fontColor('#0A59F7')
+              .fontColor(theme.accentColor)
               .width('100%')
               .onClick(() => {
-                this.openAboutInBrowser();
+                this.openInBrowser('https://openvpn.net/');
               })
           }
           .layoutWeight(1)
@@ -763,7 +787,7 @@ struct Settings {
         }
         .width('100%')
         .padding(20)
-        .backgroundColor('#FFFFFF')
+        .backgroundColor(theme.contentBgColor)
         .borderRadius(16)
         .alignItems(VerticalAlign.Top)
 
@@ -774,15 +798,15 @@ struct Settings {
             Text('OpenVPN for HarmonyOS')
               .fontSize(16)
               .fontWeight(FontWeight.Bold)
-              .fontColor('#000000')
+              .fontColor(theme.textColor)
               .width('100%')
             Text('鸿蒙 PC（arm64-v8a）客户端')
               .fontSize(14)
-              .fontColor('#99000000')
+              .fontColor(theme.secondaryTextColor)
               .width('100%')
             Text('核心：OpenVPN 2.7.6 / OpenSSL 3.5.1')
               .fontSize(14)
-              .fontColor('#99000000')
+              .fontColor(theme.secondaryTextColor)
               .width('100%')
           }
           .layoutWeight(1)
@@ -790,9 +814,33 @@ struct Settings {
         }
         .width('100%')
         .padding(20)
-        .backgroundColor('#FFFFFF')
+        .backgroundColor(theme.contentBgColor)
         .borderRadius(16)
         .alignItems(VerticalAlign.Center)
+
+        Column({ space: 10 }) {
+          Text('隐私与权限')
+            .fontSize(20)
+            .fontColor(theme.textColor)
+            .fontWeight(FontWeight.Bold)
+            .width('100%')
+          Text('本应用声明了网络访问、退出前准备，以及隐私窗口（认证时避免该窗口被截屏或录屏）。用户名和密码只在你选择保存时写在本机。')
+            .fontSize(14)
+            .fontColor(theme.textColor)
+            .width('100%')
+          Text('隐私政策')
+            .fontSize(14)
+            .fontColor(theme.accentColor)
+            .width('100%')
+            .onClick(() => {
+              this.openInBrowser(PRIVACY_URL);
+            })
+        }
+        .width('100%')
+        .padding(20)
+        .backgroundColor(theme.contentBgColor)
+        .borderRadius(16)
+        .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 16, bottom: 8 })
@@ -800,7 +848,7 @@ struct Settings {
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Auto)
-    .backgroundColor('#F1F3F5')
+    .backgroundColor(theme.pageBgColor)
   }
 
   /** 关于页卡片左侧的浅蓝图标底。 */
@@ -811,25 +859,25 @@ struct Settings {
         Column() {
           Text('i')
             .fontSize(20)
-            .fontColor('#0A59F7')
+            .fontColor(theme.accentColor)
             .fontWeight(FontWeight.Bold)
         }
         .width(26)
         .height(26)
         .borderRadius(13)
-        .border({ width: 2, color: '#0A59F7' })
+        .border({ width: 2, color: theme.accentColor })
         .justifyContent(FlexAlign.Center)
       } else {
         Column() {
           Column()
             .width(26)
             .height(16)
-            .border({ width: 2, color: '#0A59F7' })
+            .border({ width: 2, color: theme.accentColor })
             .borderRadius(2)
           Column()
             .width(32)
             .height(2)
-            .backgroundColor('#0A59F7')
+            .backgroundColor(theme.accentColor)
             .margin({ top: 3 })
             .borderRadius(1)
         }
@@ -839,27 +887,27 @@ struct Settings {
     .width(56)
     .height(56)
     .borderRadius(12)
-    .backgroundColor('#E8F3FF')
+    .backgroundColor(theme.accentBadgeBgColor)
   }
 
   // ============================================================
   // 复用构件
   // ============================================================
 
-  /** 四等分标签。选中项蓝色加粗，下方短下划线。 */
+  /** 等分标签。选中项蓝色加粗，下方短下划线。 */
   @Builder
   TabBarBuilder(title: string, index: number) {
     Column() {
       Text(title)
         .fontSize(18)
-        .fontColor(this.currentTab === index ? '#0A59F7' : '#99000000')
+        .fontColor(this.currentTab === index ? theme.accentColor : theme.secondaryTextColor)
         .fontWeight(this.currentTab === index ? FontWeight.Bold : FontWeight.Medium)
       Column()
         .width(40)
         .height(2)
         .margin({ top: 8 })
         .borderRadius(1)
-        .backgroundColor(this.currentTab === index ? '#0A59F7' : Color.Transparent)
+        .backgroundColor(this.currentTab === index ? theme.accentColor : Color.Transparent)
     }
     .width('100%')
     .height(48)
@@ -873,6 +921,7 @@ struct Settings {
     Row() {
       Checkbox({ name: title, group: title })
         .select(checked)
+        .selectedColor(theme.accentColor)
         .enabled(enabled !== false)
         .width(20)
         .height(20)
@@ -881,7 +930,7 @@ struct Settings {
         })
       Text(title)
         .fontSize(16)
-        .fontColor(enabled !== false ? '#000000' : '#66000000')
+        .fontColor(enabled !== false ? theme.textColor : theme.mutedTextColor)
         .margin({ left: 8 })
         .layoutWeight(1)
     }
@@ -905,7 +954,7 @@ struct Settings {
             })
           Text(item.label)
             .fontSize(16)
-            .fontColor('#000000')
+            .fontColor(theme.textColor)
             .margin({ left: 8 })
         }
         .layoutWeight(1)
@@ -932,7 +981,7 @@ struct Settings {
         })
       Text(label)
         .fontSize(16)
-        .fontColor(enabled !== false ? '#000000' : '#66000000')
+        .fontColor(enabled !== false ? theme.textColor : theme.mutedTextColor)
         .margin({ left: 8 })
         .layoutWeight(1)
     }
@@ -950,21 +999,21 @@ struct Settings {
     Row({ space: 12 }) {
       Text(label)
         .fontSize(16)
-        .fontColor('#000000')
+        .fontColor(theme.textColor)
         .width(64)
       Row() {
         Text(value)
           .width('100%')
           .fontSize(16)
-          .fontColor('#E6000000')
+          .fontColor(theme.textColor)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .layoutWeight(1)
       .height(40)
       .padding({ left: 12, right: 12 })
-      .backgroundColor('#FFFFFF')
-      .border({ width: 1, color: '#E5E5E5' })
+      .backgroundColor(theme.contentBgColor)
+      .border({ width: 1, color: theme.borderColor })
       .borderRadius(8)
       .alignItems(VerticalAlign.Center)
     }

@@ -230,7 +230,7 @@ export class AppWindows {
 
   /** Access Server 与 URL 导入共用。 */
   private static importSize(): window.Size {
-    const size: window.Size = { width: 1000, height: 700 };
+    const size: window.Size = { width: 800, height: 800 };
     return size;
   }
 
