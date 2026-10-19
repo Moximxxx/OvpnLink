@@ -134,8 +134,8 @@ export class AppWindows {
     await created.resize(placed.width, placed.height);
     try {
       await created.setWindowLimits({
-        minWidth: 1400,
-        minHeight: 1200,
+        minWidth: 1500,
+        minHeight: 1300,
         maxWidth: screen.width,
         maxHeight: screen.height
       });

@@ -4,7 +4,7 @@
  *   - 常规：偏好设置 / 显示通知 / 持久连接 / 自动重启与 OTP
  *   - 代理：代理模式 + 手动代理配置
  *   - 高级：配置文件 / 管理界面与菜单视图 / 消息展示
- *   - 关于：三张介绍卡片，下面是隐私与权限
+ *   - 关于：介绍卡片，含隐私与权限
  *
  * 手动代理里第二项稿面写成「手动」，实际仍是 SOCKS，避免和「手动设置」搞混。
  * 密码框稿面标签误写成「用户名」，这里用「密码」（占位和眼睛图标都是密码）。
@@ -710,15 +710,14 @@ struct Settings {
         Row({ space: 16 }) {
           Stack() {
             Image($r('app.media.Logo_Foreground'))
-              .width(40)
-              .height(40)
+              .width(89)
+              .height(89)
               .objectFit(ImageFit.Contain)
           }
-          .width(56)
-          .height(56)
-          .borderRadius(12)
-          .backgroundColor(theme.contentBgColor)
-          .border({ width: 1, color: theme.hairlineColor })
+          .width(100)
+          .height(100)
+          .borderRadius(21)
+          .backgroundColor(this.isDark ? 'rgba(49, 122, 247, 0.1)' : 'rgba(231, 237, 253, 1)')
 
           Column({ space: 4 }) {
             Text('OvpnLink — 基于 OpenVPN 的鸿蒙客户端')
@@ -757,7 +756,7 @@ struct Settings {
         .alignItems(VerticalAlign.Top)
 
         Row({ space: 16 }) {
-          this.AboutBadge('info')
+          this.AboutSideImage('about')
 
           Column({ space: 4 }) {
             Text('OpenVPN v2.7.6')
@@ -792,7 +791,7 @@ struct Settings {
         .alignItems(VerticalAlign.Top)
 
         Row({ space: 16 }) {
-          this.AboutBadge('laptop')
+          this.AboutSideImage('pc')
 
           Column({ space: 4 }) {
             Text('OpenVPN for HarmonyOS')
@@ -818,29 +817,35 @@ struct Settings {
         .borderRadius(16)
         .alignItems(VerticalAlign.Center)
 
-        Column({ space: 10 }) {
-          Text('隐私与权限')
-            .fontSize(20)
-            .fontColor(theme.textColor)
-            .fontWeight(FontWeight.Bold)
-            .width('100%')
-          Text('本应用声明了网络访问、退出前准备，以及隐私窗口（认证时避免该窗口被截屏或录屏）。用户名和密码只在你选择保存时写在本机。')
-            .fontSize(14)
-            .fontColor(theme.textColor)
-            .width('100%')
-          Text('隐私政策')
-            .fontSize(14)
-            .fontColor(theme.accentColor)
-            .width('100%')
-            .onClick(() => {
-              this.openInBrowser(PRIVACY_URL);
-            })
+        Row({ space: 16 }) {
+          this.AboutSideImage('privacy')
+
+          Column({ space: 4 }) {
+            Text('隐私与权限')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(theme.textColor)
+              .width('100%')
+            Text('本应用声明了网络访问、退出前准备，以及隐私窗口（认证时避免该窗口被截屏或录屏）。用户名和密码只在你选择保存时写在本机。')
+              .fontSize(14)
+              .fontColor(theme.secondaryTextColor)
+              .width('100%')
+            Text('隐私政策')
+              .fontSize(14)
+              .fontColor(theme.accentColor)
+              .width('100%')
+              .onClick(() => {
+                this.openInBrowser(PRIVACY_URL);
+              })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
         }
         .width('100%')
         .padding(20)
         .backgroundColor(theme.contentBgColor)
         .borderRadius(16)
-        .alignItems(HorizontalAlign.Start)
+        .alignItems(VerticalAlign.Top)
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 16, bottom: 8 })
@@ -851,43 +856,25 @@ struct Settings {
     .backgroundColor(theme.pageBgColor)
   }
 
-  /** 关于页卡片左侧的浅蓝图标底。 */
+  /** 关于页卡片左侧图。浅色和深色各一张，尺寸与圆角已经画在图里。 */
   @Builder
-  AboutBadge(kind: string) {
-    Stack() {
-      if (kind === 'info') {
-        Column() {
-          Text('i')
-            .fontSize(20)
-            .fontColor(theme.accentColor)
-            .fontWeight(FontWeight.Bold)
-        }
-        .width(26)
-        .height(26)
-        .borderRadius(13)
-        .border({ width: 2, color: theme.accentColor })
-        .justifyContent(FlexAlign.Center)
-      } else {
-        Column() {
-          Column()
-            .width(26)
-            .height(16)
-            .border({ width: 2, color: theme.accentColor })
-            .borderRadius(2)
-          Column()
-            .width(32)
-            .height(2)
-            .backgroundColor(theme.accentColor)
-            .margin({ top: 3 })
-            .borderRadius(1)
-        }
-        .justifyContent(FlexAlign.Center)
-      }
+  AboutSideImage(kind: string) {
+    if (kind === 'about') {
+      Image(this.isDark ? $r('app.media.About_Dark') : $r('app.media.About'))
+        .width(100)
+        .height(100)
+        .objectFit(ImageFit.Contain)
+    } else if (kind === 'pc') {
+      Image(this.isDark ? $r('app.media.PC_Dark') : $r('app.media.PC'))
+        .width(100)
+        .height(100)
+        .objectFit(ImageFit.Contain)
+    } else {
+      Image(this.isDark ? $r('app.media.Privacy_Dark') : $r('app.media.Privacy'))
+        .width(100)
+        .height(100)
+        .objectFit(ImageFit.Contain)
     }
-    .width(56)
-    .height(56)
-    .borderRadius(12)
-    .backgroundColor(theme.accentBadgeBgColor)
   }
 
   // ============================================================

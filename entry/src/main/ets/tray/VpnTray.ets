@@ -314,9 +314,24 @@ export class VpnTray {
     return pixel;
   }
 
+  /** 深色壁纸用浅色图标。未连接那张资源名沿用文件名 Diaconnected_Dark。 */
+  private static darkMediaName(mediaName: string): string {
+    if (mediaName === 'connected') {
+      return 'Connected_Dark';
+    }
+    if (mediaName === 'connecting') {
+      return 'Connecting_Dark';
+    }
+    if (mediaName === 'disconnected') {
+      return 'Diaconnected_Dark';
+    }
+    return mediaName;
+  }
+
+  /** white 画在深色壁纸上，black 画在浅色壁纸上。 */
   private static async loadPair(context: common.UIAbilityContext,
     mediaName: string): Promise<statusBarManager.StatusBarIcon> {
-    const white: image.PixelMap = await VpnTray.loadIcon(context, mediaName);
+    const white: image.PixelMap = await VpnTray.loadIcon(context, VpnTray.darkMediaName(mediaName));
     const black: image.PixelMap = await VpnTray.loadIcon(context, mediaName);
     const icon: statusBarManager.StatusBarIcon = { white: white, black: black };
     return icon;
@@ -335,6 +350,17 @@ export class VpnTray {
     }
   }
 
+  /** 深色壁纸用的菜单图标。已连接的 Link 是蓝色，没有单独的深色图。 */
+  private static menuDarkName(name: string): string {
+    if (name === 'import') {
+      return 'Import_Dark';
+    }
+    if (name === 'Link') {
+      return 'Link';
+    }
+    return `${name}_Dark`;
+  }
+
   /** 菜单图标只加载一次。浅色、深色各一份，避免和状态栏图标一起被释放。 */
   private static async ensureMenuIcons(context: common.UIAbilityContext): Promise<void> {
     const names: string[] = [
@@ -347,7 +373,7 @@ export class VpnTray {
       if (VpnTray.menuIcons.has(name)) {
         continue;
       }
-      const white: image.PixelMap = await VpnTray.loadIcon(context, name, 24);
+      const white: image.PixelMap = await VpnTray.loadIcon(context, VpnTray.menuDarkName(name), 24);
       const black: image.PixelMap = await VpnTray.loadIcon(context, name, 24);
       const icon: statusBarManager.StatusBarItemIcon = { white: white, black: black };
       VpnTray.menuIcons.set(name, icon);
