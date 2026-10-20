@@ -45,19 +45,17 @@ export default class BackGroundAbility extends UIAbility {
     });
   }
 
-  onPrepareToTerminate(): boolean {
-    this.publishOnce();
-    return false;
-  }
-
+  /**
+   * 必须等公共事件写进系统后再允许结束本进程。
+   * 若在 publish 完成前返回 false，进程会被立刻拆掉，主进程收不到退出，第一次点击没有界面。
+   */
   onPrepareToTerminateAsync(): Promise<boolean> {
-    this.publishOnce();
-    return Promise.resolve(false);
+    return this.publishOnce();
   }
 
-  private publishOnce(): void {
+  private publishOnce(): Promise<boolean> {
     if (this.notified) {
-      return;
+      return Promise.resolve(false);
     }
     this.notified = true;
     const options: commonEventManager.CommonEventPublishData = {
@@ -65,12 +63,20 @@ export default class BackGroundAbility extends UIAbility {
       data: 'initial data',
       code: 1
     };
-    commonEventManager.publish(TRAY_EXIT_EVENT, options, (err: BusinessError) => {
-      if (err && err.code !== 0) {
-        hilog.error(DOMAIN, TAG, 'publish tray exit: %{public}s', JSON.stringify(err));
-        return;
+    return new Promise<boolean>((resolve) => {
+      try {
+        commonEventManager.publish(TRAY_EXIT_EVENT, options, (err: BusinessError) => {
+          if (err && err.code !== 0) {
+            hilog.error(DOMAIN, TAG, 'publish tray exit: %{public}s', JSON.stringify(err));
+          } else {
+            hilog.info(DOMAIN, TAG, 'published tray exit');
+          }
+          resolve(false);
+        });
+      } catch (e) {
+        hilog.error(DOMAIN, TAG, 'publish tray exit: %{public}s', JSON.stringify(e));
+        resolve(false);
       }
-      hilog.info(DOMAIN, TAG, 'published tray exit');
     });
   }
 }
