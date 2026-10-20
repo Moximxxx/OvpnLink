@@ -114,7 +114,6 @@ export default class EntryAbility extends UIAbility {
   private keepAliveOnClose(main: window.Window): void {
     try {
       main.on('windowWillClose', (): Promise<boolean> => {
-        AppStorage.setOrCreate('titleBarClose', true);
         AppWindows.markMainHidden();
         this.context.hideAbility().then(() => {
           hilog.info(DOMAIN, TAG, 'title bar close: window hidden, process kept');
