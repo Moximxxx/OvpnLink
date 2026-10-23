@@ -1,6 +1,6 @@
 {
   "app": {
-    "debug": false,
+    "debug": true,
     "bundleName": "com.practical.opensource.OvpnLink",
     "vendor": "example",
     "versionCode": 1000000,
