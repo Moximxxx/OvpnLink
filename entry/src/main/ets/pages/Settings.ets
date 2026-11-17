@@ -737,13 +737,13 @@ struct Settings {
               .fontSize(14)
               .fontColor(theme.secondaryTextColor)
               .width('100%')
-            Text('https://github.com/OpenVPN/openvpn-gui/')
+            Text('https://github.com/pailguo/OvpnLink')
               .fontSize(14)
               .fontColor(theme.accentColor)
               .width('100%')
               .margin({ top: 2 })
               .onClick(() => {
-                this.openInBrowser('https://github.com/OpenVPN/openvpn-gui/');
+                this.openInBrowser('https://github.com/pailguo/OvpnLink');
               })
           }
           .layoutWeight(1)
