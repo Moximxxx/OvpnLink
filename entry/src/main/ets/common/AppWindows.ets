@@ -38,12 +38,12 @@ export class AppWindows {
   }
 
   /** 冷启动或再次打开后，把主窗口移到当前屏幕正中。 */
-  public static centerMain(): Promise<void> {
+  public static async centerMain(): Promise<void> {
     const main: window.Window | null = AppWindows.mainWindow();
-    if (main === null) {
-      return Promise.resolve();
+    if (main === null || main.getWindowStatus() !== window.WindowStatusType.FLOATING) {
+      return;
     }
-    return AppWindows.centerOnScreen(main);
+    await AppWindows.centerOnScreen(main);
   }
 
   /** 仅在窗口曾被收起后再打开时居中。已经在前台切换焦点时不动。 */

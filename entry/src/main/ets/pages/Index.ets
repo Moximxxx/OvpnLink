@@ -1286,10 +1286,11 @@ struct Index {
       await context.showAbility();
       const main: window.Window | null = AppWindows.mainWindow();
       const win: window.Window = main !== null ? main : await window.getLastWindow(context);
+      if (win.getWindowStatus() === window.WindowStatusType.MINIMIZE) {
+        await win.restore();
+      }
       await win.showWindow();
-      await win.recover().catch(() => {
-      });
-      await AppWindows.centerMain();
+      await AppWindows.centerMainIfReopened();
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'showMainWindow: %{public}s', JSON.stringify(e));
     }
