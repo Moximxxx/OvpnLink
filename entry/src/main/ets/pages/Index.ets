@@ -1426,6 +1426,7 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       await context.hideAbility();
+      AppWindows.markMainHidden();
       hilog.info(DOMAIN, TAG, 'window hidden, process kept');
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'hide window failed: %{public}s', JSON.stringify(e));
@@ -1791,7 +1792,7 @@ struct Index {
           .backgroundColor(theme.accentColor)
           .borderRadius(18)
           .onClick(() => {
-            this.showNoConfigDialog = false;
+            this.hideWindow();
           })
       }
       .width('100%')
