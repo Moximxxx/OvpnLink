@@ -64,9 +64,9 @@ struct Index {
   @State selectedConfigIndex: number = 0; // 当前选中的配置
 
   // 连接状态
-  @State @Watch('syncStatusColor') statusText: string = '连接中';
+  @State @Watch('syncStatusColor') statusText: string = '已断开';
   @State logLines: LogLine[] = [];
-  @State statusColor: string = '#64bb5c';
+  @State statusColor: string = this.isDark ? '#8A8A8A' : '#C1C1C1';
   private logScroller: Scroller = new Scroller();
   /** 停在最后一行时，新日志继续滚到底。手动离开底部后保持当前位置。 */
   private logFollowTail: boolean = true;
@@ -1279,9 +1279,10 @@ struct Index {
     return `${this.configDir}/${name}${suffix}`;
   }
 
-  /** 托盘左键、显示状态把 hideAbility 收起的主界面再打开。 */
+  /** 托盘唤醒前重新扫描，识别窗口隐藏期间复制进目录的配置，保留当前连接。 */
   private async showMainWindow(): Promise<void> {
     try {
+      this.scanConfigDirectory(true);
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       await context.showAbility();
       const main: window.Window | null = AppWindows.mainWindow();
@@ -1427,6 +1428,7 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       await context.hideAbility();
+      this.showNoConfigDialog = false;
       AppWindows.markMainHidden();
       hilog.info(DOMAIN, TAG, 'window hidden, process kept');
     } catch (e) {
