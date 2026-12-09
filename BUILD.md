@@ -42,8 +42,8 @@ python3 tools/build.py
 Windows PowerShell：
 
 ~~~powershell
-$env:CLT_DIR = 'D:/develop/Huawei/command-line-tools'
-$env:OVPN_SIGN_ROOT = 'D:/documents/work/OpenVPN/sign'
+$env:CLT_DIR = Join-Path $env:USERPROFILE 'develop/command-line-tools'
+$env:OVPN_SIGN_ROOT = Join-Path $env:USERPROFILE 'ovpn-sign'
 python tools/build.py
 ~~~
 

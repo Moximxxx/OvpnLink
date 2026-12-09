@@ -12,4 +12,9 @@
 /.appanalyzer
 /material
 /sign/
+*.p12
+*.p7b
+*.cer
+*.jks
+*.keystore
 __pycache__/

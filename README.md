@@ -69,7 +69,7 @@ entry/src/main/cpp/libs/arm64-v8a/libssl.a
 
 ### 3. 配置签名
 
-在 DevEco Studio 的签名设置中配置自己的证书和 Profile，并更新 [工程构建配置](<build-profile.json5>)中的签名引用。不要直接复用其他开发者的本机路径、签名私钥或签名密码。
+仓库不包含签名材料、密码或个人签名路径，默认构建配置不绑定签名。请按照 [SDK 构建手册](BUILD.md) 在仓库外准备自己的 Debug / Release 签名材料，通过环境变量指定目录；统一脚本完成编译、独立签名和验签。不要将本机签名引用或凭据提交到仓库。
 
 如需更换包名或制作并存安装包，不能只改 [应用配置](<AppScope/app.json5>)：还需检查 [VPN IPC](<entry/src/main/ets/common/VpnIpc.ets>)、[托盘保活](<entry/src/main/ets/tray/TrayKeepAlive.ets>)、[后台 Ability](<entry/src/main/ets/backgroundability/BackGroundAbility.ets>)中的包名及事件作用域，并同步修改调试命令。
 
