@@ -11,3 +11,5 @@
 **/.test
 /.appanalyzer
 /material
+/sign/
+__pycache__/
