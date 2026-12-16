@@ -113,7 +113,7 @@ struct Index {
   private cachedPassword: string = '';
   private authTimer: number = -1;
 
-  private readonly versionText: string = 'OvpnLink 1.0.0/2.7.6';
+  private readonly versionText: string = 'OvpnLink 1.0.1/2.7.6';
   private configDir: string = '';
 
   /* 应用设置（连接前从 SettingsStore 加载；注意：成员变量不会触发 UI 重渲染，
