@@ -113,8 +113,9 @@ struct Index {
   private cachedPassword: string = '';
   private authTimer: number = -1;
 
-  private readonly versionText: string = 'OvpnLink 1.0.1/2.7.6';
+  private readonly versionText: string = 'OvpnLink 1.0.2/2.7.6';
   private configDir: string = '';
+  private configInitialized: boolean = false;
 
   /* 应用设置（连接前从 SettingsStore 加载；注意：成员变量不会触发 UI 重渲染，
    * 仅用于连接参数，符合"设置 → 下一次连接生效"的原版行为） */
@@ -189,6 +190,13 @@ struct Index {
     }
   }
 
+  /** 应用图标、Dock 或托盘重新显示页面时，恢复配置对应的界面。 */
+  onPageShow(): void {
+    if (this.configInitialized) {
+      this.scanConfigDirectory(true);
+    }
+  }
+
   aboutToDisappear(): void {
     this.stopAuthCountdown();
     AppWindows.setMainPrivacyMode(false);
@@ -248,6 +256,7 @@ struct Index {
 
       // 扫描配置目录
       this.scanConfigDirectory(false);
+      this.configInitialized = true;
 
       /* 自动重启：只在勾选时连接。多个配置连上次那个；只有一个配置且没有记录时连这一个。 */
       if (this.appSettings.autoRestart && !this.isConnecting && !this.isConnected) {

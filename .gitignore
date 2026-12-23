@@ -10,6 +10,7 @@
 /.clang-tidy
 **/.test
 /.appanalyzer
+/.local/
 /material
 /sign/
 *.p12
